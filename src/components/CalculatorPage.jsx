@@ -7,7 +7,6 @@ import {
   MapPin,
   Copy,
   Printer,
-  ArrowRight,
   Info,
   LockKeyhole,
   CheckCircle2
@@ -193,24 +192,20 @@ export default function CalculatorPage({ data, notify }) {
   const copy = async () => {
     if (!result) return
 
+    const summary = [
+      'FREIGHTWISE — SHIPPING ESTIMATE',
+      `Origin: ${result.origin}`,
+      `Destination: ${result.destination}`,
+      `Shipment Weight: ${result.weight} kg`,
+      `Estimated Freight Charge: ${money(result.total)}`,
+      'Exclusive of additional charges.'
+    ].join('\n')
+
     try {
-      await navigator.clipboard.writeText(
-        `${strategies[result.strategy]}\n` +
-        `${result.origin} → ${result.destination}\n` +
-        `Actual weight: ${result.weight} kg\n` +
-        `Bracket: ${result.bracket.min}–${result.bracket.max} kg\n` +
-        `Formula: ${result.formula}\n` +
-        `Sample: ${result.sample}\n` +
-        `Total: ${money(result.total)}`
-      )
-
-      notify('Calculation copied.')
-
+      await navigator.clipboard.writeText(summary)
+      notify('Shipping summary copied successfully.')
     } catch {
-      notify(
-        'Clipboard is unavailable. You can select and copy the result manually.',
-        true
-      )
+      notify('Clipboard is unavailable. Please copy the summary manually.', true)
     }
   }
 
@@ -626,69 +621,6 @@ export default function CalculatorPage({ data, notify }) {
 
 
             {/* ==================================
-                CONFIGURED RATE PREVIEW
-                ================================== */}
-
-            {route && (
-
-              <div className="route-preview">
-
-                <div className="flex items-center gap-2 text-xs font-medium">
-
-                  <MapPin size={15} />
-
-                  {form.origin}
-
-                  <ArrowRight size={14} />
-
-                  {form.destination}
-
-                </div>
-
-                <p>{route.source}</p>
-
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3">
-
-                  {config.brackets.map((b, i) => (
-
-                    <div
-                      className={`mini-rate ${
-                        Number(form.weight) >= b.min &&
-                        Number(form.weight) <= b.max
-                          ? 'selected'
-                          : ''
-                      }`}
-                      key={i}
-                    >
-
-                      <small>
-                        {b.min}–{b.max} kg
-                      </small>
-
-                      <strong>
-                        {money(route.rates[i])}
-                      </strong>
-
-                      <small>
-                        {form.strategy === 'minimum' &&
-                        i === 0
-                          ? 'Fixed'
-                          : '/kg'}
-                      </small>
-
-                    </div>
-
-                  ))}
-
-                </div>
-
-              </div>
-
-            )}
-
-
-            {/* ==================================
                 ROUTE VALIDATIONS
                 ================================== */}
 
@@ -785,10 +717,10 @@ export default function CalculatorPage({ data, notify }) {
 
           <div className="card-head">
 
-            <h2>Calculation Result</h2>
+            <h2>Shipping Estimate</h2>
 
             <p>
-              Freight computation breakdown.
+              Review your estimated shipping charge.
             </p>
 
           </div>
@@ -799,65 +731,18 @@ export default function CalculatorPage({ data, notify }) {
             <div className="px-5 pb-5">
 
 
-              {/* Calculation Information */}
-
               <dl className="results">
-
-                {[
-                  [
-                    'Route',
-                    `${result.origin} → ${result.destination}`
-                  ],
-                  [
-                    'Actual weight',
-                    `${result.weight} kg`
-                  ],
-                  [
-                    'Applicable bracket',
-                    `${result.bracket.min}–${result.bracket.max} kg`
-                  ],
-                  [
-                    'Applicable rate',
-                    `${money(result.rate)}${
-                      result.fixed
-                        ? ' fixed'
-                        : ' / kg'
-                    }`
-                  ],
-                  [
-                    'Rate source',
-                    result.source
-                  ],
-                  [
-                    'Formula',
-                    result.formula
-                  ],
-                  [
-                    'Sample',
-                    result.sample
-                  ]
-
-                ].map(([key, value]) => (
-
-                  <div key={key}>
-
-                    <dt>{key}</dt>
-
-                    <dd>{value}</dd>
-
-                  </div>
-
-                ))}
-
+                <div><dt>Origin</dt><dd>{result.origin}</dd></div>
+                <div><dt>Destination</dt><dd>{result.destination}</dd></div>
+                <div><dt>Shipment Weight</dt><dd>{result.weight} kg</dd></div>
               </dl>
-
 
               {/* Total Freight Charge */}
 
               <div className="total-box">
 
                 <span>
-                  TOTAL FREIGHT CHARGE
+                  ESTIMATED FREIGHT CHARGE
                 </span>
 
                 <strong>
@@ -871,12 +756,37 @@ export default function CalculatorPage({ data, notify }) {
               </div>
 
 
+              <details
+                key={`${result.strategy}-${result.origin}-${result.destination}-${result.weight}-${result.total}`}
+                className="calculation-details print:hidden"
+              >
+                <summary>
+                  <Info size={15} />
+                  View calculation details
+                  <span className="calculation-chevron">▾</span>
+                </summary>
+                <div className="calculation-details-body">
+                  <dl className="results">
+                    {[
+                      ['Pricing Strategy', strategies[result.strategy]],
+                      ['Applicable Bracket', `${result.bracket.min}–${result.bracket.max} kg`],
+                      ['Applicable Rate', `${money(result.rate)}${result.fixed ? ' fixed' : ' / kg'}`],
+                      ['Rate Source', result.source],
+                      ['Formula', result.formula],
+                      ['Sample Computation', result.sample]
+                    ].map(([label, value]) => (
+                      <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+                    ))}
+                  </dl>
+                </div>
+              </details>
+
               {/* Scenario Match Indicator */}
 
               {scenarioMatched && (
 
                 <div
-                  className="calculation-scenario-match"
+                  className="calculation-scenario-match print:hidden"
                   role="status"
                 >
 
@@ -912,7 +822,7 @@ export default function CalculatorPage({ data, notify }) {
 
                   <Copy size={16} />
 
-                  Copy result
+                  Copy Summary
 
                 </Button>
 
@@ -925,7 +835,7 @@ export default function CalculatorPage({ data, notify }) {
 
                   <Printer size={16} />
 
-                  Print result
+                  Print Summary
 
                 </Button>
 
@@ -946,8 +856,8 @@ export default function CalculatorPage({ data, notify }) {
               <p>
 
                 Complete the shipment details and
-                click Calculate Shipping to view the
-                formula, sample and total.
+                click Calculate Shipping to view your
+                estimated freight charge.
 
               </p>
 
@@ -989,9 +899,6 @@ export default function CalculatorPage({ data, notify }) {
         <p>
 
           Rates are fictional demonstration values.
-
-          The calculator uses actual whole-number
-          weight and the selected route's rate matrix.
 
           No additional fees or taxes are included.
 

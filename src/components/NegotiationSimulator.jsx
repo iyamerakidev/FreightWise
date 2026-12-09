@@ -1,0 +1,438 @@
+
+import React, { useState } from 'react'
+
+import {
+  Handshake,
+  FlaskConical,
+  ArrowRight,
+  ShieldCheck,
+  Save
+} from 'lucide-react'
+
+import {
+  Button,
+  Card,
+  Field,
+  Input,
+  Select
+} from './ui.jsx'
+
+import {
+  money,
+  calculate,
+  strategies,
+  availableOrigins,
+  availableDestinations
+} from '../lib/pricing.js'
+
+import {
+  adjustPricing,
+  createRateTable,
+  tableStatus
+} from '../lib/workspace.js'
+
+export default function NegotiationSimulator({
+  workspace,
+  setWorkspace,
+  notify
+}) {
+  const [clientId, C] = useState('')
+  const [sourceId, S] = useState('')
+  const [discount, D] = useState(10)
+  const [volume, V] = useState('100')
+  const [name, N] = useState('')
+  const [preview, P] = useState(null)
+
+  const [shipment, SH] = useState({
+    strategy: 'minimum',
+    origin: '',
+    destination: '',
+    weight: ''
+  })
+
+  const source = workspace.rateTables.find(
+    t =>
+      t.id === sourceId &&
+      t.type === 'publish' &&
+      tableStatus(t) === 'active'
+  )
+
+  const config = source?.pricing[shipment.strategy]
+
+  const origins = config
+    ? availableOrigins(config)
+    : []
+
+  const destinations = config && shipment.origin
+    ? availableDestinations(config, shipment.origin)
+    : []
+
+  const change = (key, value) => {
+    SH(old => ({
+      ...old,
+      [key]: value,
+
+      ...(key === 'strategy'
+        ? { origin: '', destination: '' }
+        : {}),
+
+      ...(key === 'origin'
+        ? { destination: '' }
+        : {})
+    }))
+
+    P(null)
+  }
+
+  const simulate = () => {
+    try {
+      if (!clientId || !source) {
+        throw new Error('Select a client and published rate table.')
+      }
+
+      const original = calculate(
+        source.pricing,
+        shipment
+      )
+
+      if (Object.keys(original.errors).length) {
+        throw new Error(
+          Object.values(original.errors).join(' ')
+        )
+      }
+
+      if (
+        !Number.isInteger(Number(volume)) ||
+        Number(volume) < 1
+      ) {
+        throw new Error('Enter a valid estimated shipment volume.')
+      }
+
+      const pricing = adjustPricing(
+        source.pricing,
+        -Number(discount)
+      )
+
+      const adjusted = calculate(
+        pricing,
+        shipment
+      )
+
+      if (Object.keys(adjusted.errors).length) {
+        throw new Error('Simulated pricing is invalid.')
+      }
+
+      P({
+        original,
+        adjusted,
+        pricing,
+
+        savings:
+          original.total - adjusted.total
+      })
+
+    } catch (err) {
+      notify(err.message, true)
+    }
+  }
+
+  const saveDraft = () => {
+    try {
+      if (!preview) return
+
+      const client = workspace.clients.find(
+        c => c.id === clientId
+      )
+
+      const table = createRateTable(
+        workspace,
+        {
+          name:
+            name.trim() ||
+            `${client.name} - ${discount}% Discount`,
+
+          type: 'custom',
+          clientId,
+          pricing: preview.pricing
+        }
+      )
+
+      setWorkspace(old => ({
+        ...old,
+        rateTables: [...old.rateTables, table]
+      }))
+
+      notify(
+        'Custom rate draft created. Review it in Custom Rates.'
+      )
+
+      P(null)
+      N('')
+
+    } catch (err) {
+      notify(err.message, true)
+    }
+  }
+
+  return (
+    <>
+      <div className="page-heading">
+        <div>
+          <div className="eyebrow">
+            PRICING INTELLIGENCE
+          </div>
+
+          <h1>Negotiation Simulator</h1>
+
+          <p>
+            Evaluate client discounts before creating
+            a negotiated rate agreement.
+          </p>
+        </div>
+      </div>
+
+      <div className="calculator-grid">
+        <Card className="fw-panel">
+          <div className="fw-inline">
+            <Handshake size={23} />
+            <h2>Negotiation Details</h2>
+          </div>
+
+          <div className="space-y-4 mt-4">
+            <Field label="Client" required>
+              <Select
+                value={clientId}
+                onChange={e => {
+                  C(e.target.value)
+                  P(null)
+                }}
+              >
+                <option value="">Select client</option>
+
+                {workspace.clients.filter(
+                  c => c.status === 'active'
+                ).map(c => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+
+            <Field label="Base Publish Rate" required>
+              <Select
+                value={sourceId}
+                onChange={e => {
+                  S(e.target.value)
+
+                  SH(old => ({
+                    ...old,
+                    origin: '',
+                    destination: ''
+                  }))
+
+                  P(null)
+                }}
+              >
+                <option value="">Select published rate</option>
+
+                {workspace.rateTables.filter(
+                  t =>
+                    t.type === 'publish' &&
+                    tableStatus(t) === 'active'
+                ).map(t => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+
+            <Field label="Pricing Strategy">
+              <Select
+                value={shipment.strategy}
+                onChange={e =>
+                  change('strategy', e.target.value)
+                }
+              >
+                {Object.entries(strategies).map(([v, l]) => (
+                  <option key={v} value={v}>{l}</option>
+                ))}
+              </Select>
+            </Field>
+
+            <Field label="Origin" required>
+              <Select
+                value={shipment.origin}
+                onChange={e =>
+                  change('origin', e.target.value)
+                }
+              >
+                <option value="">Select origin</option>
+
+                {origins.map(l => (
+                  <option key={l.name} value={l.name}>
+                    {l.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+
+            <Field label="Destination" required>
+              <Select
+                value={shipment.destination}
+                onChange={e =>
+                  change('destination', e.target.value)
+                }
+              >
+                <option value="">Select destination</option>
+
+                {destinations.map(l => (
+                  <option key={l.name} value={l.name}>
+                    {l.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+
+            <Field label="Actual Weight (kg)" required>
+              <Input
+                type="number"
+                min="1"
+                step="1"
+                value={shipment.weight}
+                onChange={e =>
+                  change('weight', e.target.value)
+                }
+              />
+            </Field>
+
+            <Field label="Estimated Monthly Shipments">
+              <Input
+                type="number"
+                min="1"
+                step="1"
+                value={volume}
+                onChange={e => {
+                  V(e.target.value)
+                  P(null)
+                }}
+              />
+            </Field>
+
+            <div>
+              <div className="fw-inline fw-between">
+                <strong>Proposed Discount</strong>
+
+                <strong className="fw-price">
+                  {discount}%
+                </strong>
+              </div>
+
+              <input
+                className="fw-slider"
+                type="range"
+                min="0"
+                max="30"
+                step="1"
+                value={discount}
+                onChange={e => {
+                  D(Number(e.target.value))
+                  P(null)
+                }}
+              />
+
+              <div className="fw-inline fw-between fw-muted">
+                <span>0%</span>
+                <span>30%</span>
+              </div>
+            </div>
+
+            <Button
+              className="w-full"
+              disabled={!source || !clientId}
+              onClick={simulate}
+            >
+              <FlaskConical size={17} />
+              Simulate Negotiation
+            </Button>
+          </div>
+        </Card>
+
+        <Card className="fw-panel">
+          <h2>Simulation Result</h2>
+
+          {preview ? (
+            <>
+              <div className="fw-stack mt-4">
+                <div className="fw-summary">
+                  <span>Original Freight Charge</span>
+                  <strong>{money(preview.original.total)}</strong>
+                </div>
+
+                <ArrowRight size={20} />
+
+                <div className="fw-summary">
+                  <span>Proposed Freight Charge</span>
+                  <strong>{money(preview.adjusted.total)}</strong>
+                </div>
+
+                <div className="fw-summary">
+                  <span>Savings per Shipment</span>
+
+                  <strong className="fw-success">
+                    {money(preview.savings)}
+                  </strong>
+                </div>
+
+                <div className="fw-summary">
+                  <span>Projected Monthly Savings</span>
+
+                  <strong className="fw-success">
+                    {money(preview.savings * Number(volume))}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="fw-notice mt-4">
+                <ShieldCheck size={18} />
+
+                Simulation only. Published rates
+                remain unchanged.
+              </div>
+
+              <div className="mt-4">
+                <Field label="New Custom Rate Table Name">
+                  <Input
+                    value={name}
+                    placeholder="Optional custom name"
+                    onChange={e => N(e.target.value)}
+                  />
+                </Field>
+
+                <Button
+                  className="w-full mt-4"
+                  onClick={saveDraft}
+                >
+                  <Save size={17} />
+                  Save as Custom Rate Draft
+                </Button>
+              </div>
+            </>
+          ) : (
+            <div className="empty">
+              <FlaskConical size={35} />
+
+              <h3>Awaiting Simulation</h3>
+
+              <p>
+                Configure a proposed client discount
+                to evaluate its pricing impact.
+              </p>
+            </div>
+          )}
+        </Card>
+      </div>
+    </>
+  )
+}

@@ -1,3 +1,4 @@
+
 import React, { useEffect, useState } from 'react'
 
 import {
@@ -12,39 +13,338 @@ import {
   CheckCircle2,
   AlertTriangle,
   Sun,
-  Moon
+  Moon,
+  Users,
+  Layers,
+  Handshake,
+  ShieldCheck,
+  LayoutDashboard
 } from 'lucide-react'
 
-import { load, save } from './lib/storage.js'
-import Rates from './components/Rates.jsx'
-import CalculatorPage from './components/CalculatorPage.jsx'
-import { Button } from './components/ui.jsx'
+import {
+  loadWorkspace,
+  saveWorkspace
+} from './lib/workspaceStorage.js'
+
+import {
+  tableStatus
+} from './lib/workspace.js'
+
+import {
+  Button,
+  Card
+} from './components/ui.jsx'
+
+import Clients from './components/Clients.jsx'
+import RateTables from './components/RateTables.jsx'
+import ClientCalculator from './components/ClientCalculator.jsx'
+import BatchCalculator from './components/BatchCalculator.jsx'
+import NegotiationSimulator from './components/NegotiationSimulator.jsx'
+import RateDiagnostics from './components/RateDiagnostics.jsx'
 
 // ==========================================
-// INITIAL THEME
+// THEME
 // ==========================================
 
 function getInitialTheme() {
   try {
-    const savedTheme = localStorage.getItem(
+    const saved = localStorage.getItem(
       'freightwise-theme'
     )
 
-    if (
-      savedTheme === 'dark' ||
-      savedTheme === 'light'
-    ) {
-      return savedTheme
+    if (saved === 'dark' || saved === 'light') {
+      return saved
     }
-  } catch {
-    // Use system preference if storage is unavailable.
-  }
+  } catch {}
 
   return window.matchMedia(
     '(prefers-color-scheme: dark)'
-  ).matches
-    ? 'dark'
-    : 'light'
+  ).matches ? 'dark' : 'light'
+}
+
+// ==========================================
+// SIDEBAR NAVIGATION
+// ==========================================
+
+const navigation = [
+  {
+    label: 'OVERVIEW',
+    items: [
+      ['dashboard', 'Dashboard', LayoutDashboard]
+    ]
+  },
+  {
+    label: 'DATA MANAGEMENT',
+    items: [
+      ['clients', 'Clients', Users]
+    ]
+  },
+  {
+    label: 'RATE MANAGEMENT',
+    items: [
+      ['publish', 'Publish Rates', Globe],
+      ['custom', 'Custom Rates', Table2]
+    ]
+  },
+  {
+    label: 'PRICING TOOLS',
+    items: [
+      ['calculator', 'Shipping Calculator', Calculator],
+      ['batch', 'Batch Calculator', Layers],
+      ['negotiation', 'Negotiation Simulator', Handshake]
+    ]
+  },
+  {
+    label: 'PRICING INTELLIGENCE',
+    items: [
+      ['diagnostics', 'Rate Diagnostics', ShieldCheck]
+    ]
+  }
+]
+
+// ==========================================
+// DASHBOARD
+// ==========================================
+
+function Dashboard({
+  workspace,
+  navigate,
+  onReviewRate
+}) {
+  const activeTables = workspace.rateTables.filter(
+    table => {
+      if (tableStatus(table) !== 'active') {
+        return false
+      }
+
+      if (table.type === 'custom') {
+        return workspace.clients.some(
+          client =>
+            client.id === table.clientId &&
+            client.status === 'active'
+        )
+      }
+
+      return true
+    }
+  )
+
+  const stats = [
+    [
+      'Active Clients',
+      workspace.clients.filter(
+        client => client.status === 'active'
+      ).length,
+      Users
+    ],
+    [
+      'Publish Rate Tables',
+      activeTables.filter(
+        table => table.type === 'publish'
+      ).length,
+      Globe
+    ],
+    [
+      'Custom Rate Tables',
+      activeTables.filter(
+        table => table.type === 'custom'
+      ).length,
+      Table2
+    ],
+    [
+      'Draft Configurations',
+      workspace.rateTables.filter(
+        table => Boolean(table.draftPricing)
+      ).length,
+      Layers
+    ]
+  ]
+
+  return (
+    <>
+      <div className="page-heading">
+        <div>
+          <div className="eyebrow">
+            FREIGHTWISE OVERVIEW
+          </div>
+
+          <h1>Pricing Dashboard</h1>
+
+          <p>
+            Manage clients, pricing agreements
+            and intelligent freight calculations.
+          </p>
+        </div>
+      </div>
+
+      {/* STATISTICS */}
+
+      <div className="fw-stats">
+        {stats.map(([label, value, Icon]) => (
+          <Card
+            key={label}
+            className="fw-stat"
+          >
+            <Icon size={24} />
+
+            <span>{label}</span>
+
+            <strong>{value}</strong>
+          </Card>
+        ))}
+      </div>
+
+      {/* QUICK ACTIONS */}
+
+      <Card className="fw-panel">
+        <h2>Quick Actions</h2>
+
+        <div className="fw-quick-grid mt-4">
+          {[
+            [
+              'clients',
+              'Manage Clients',
+              Users
+            ],
+            [
+              'publish',
+              'Publish Rates',
+              Globe
+            ],
+            [
+              'custom',
+              'Custom Rates',
+              Table2
+            ],
+            [
+              'calculator',
+              'Calculate Shipping',
+              Calculator
+            ],
+            [
+              'batch',
+              'Batch Calculator',
+              Layers
+            ],
+            [
+              'negotiation',
+              'Simulate Negotiation',
+              Handshake
+            ],
+            [
+              'diagnostics',
+              'Run Rate Diagnostics',
+              ShieldCheck
+            ]
+          ].map(([page, label, Icon]) => (
+            <button
+              key={page}
+              type="button"
+              className="fw-quick-action"
+              onClick={() => navigate(page)}
+            >
+              <Icon size={25} />
+
+              <strong>{label}</strong>
+
+              <ChevronRight size={16} />
+            </button>
+          ))}
+        </div>
+      </Card>
+
+      {/* RATE AGREEMENTS */}
+
+      <Card className="fw-panel">
+        <div className="fw-inline fw-between">
+          <div>
+            <h2>Rate Agreements</h2>
+
+            <p>
+              Overview of existing pricing configurations.
+            </p>
+          </div>
+        </div>
+
+        <div className="fw-stack mt-4">
+          {workspace.rateTables.map(table => {
+            const status = tableStatus(table)
+
+            return (
+              <div
+                className="fw-diagnostic-row"
+                key={table.id}
+              >
+                {table.type === 'publish'
+                  ? <Globe size={18} />
+                  : <Table2 size={18} />}
+
+                <div className="flex-1">
+                  <strong>{table.name}</strong>
+
+                  <p>
+                    {table.code}
+                    {' · '}
+
+                    {table.pricing
+                      ? `v${table.version}`
+                      : 'Draft'}
+                  </p>
+
+                  {table.pricing &&
+                   table.draftPricing && (
+                    <small className="fw-warning">
+                      Unpublished changes
+                    </small>
+                  )}
+                </div>
+
+                <span
+                  className={`fw-status ${status}`}
+                >
+                  {status}
+                </span>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    onReviewRate(
+                      table.type,
+                      table.id
+                    )
+                  }
+                >
+                  Manage
+                  <ChevronRight size={14} />
+                </Button>
+              </div>
+            )
+          })}
+
+          {!workspace.rateTables.length && (
+            <div className="empty">
+              <Table2 size={30} />
+
+              <h3>No rate agreements</h3>
+
+              <p>
+                Create a rate table to get started.
+              </p>
+
+              <Button
+                type="button"
+                className="mt-4"
+                onClick={() => navigate('publish')}
+              >
+                Create Rate Table
+              </Button>
+            </div>
+          )}
+        </div>
+      </Card>
+    </>
+  )
 }
 
 // ==========================================
@@ -52,57 +352,72 @@ function getInitialTheme() {
 // ==========================================
 
 export default function App() {
+  const [workspace, W] =
+    useState(loadWorkspace)
 
-  const [data, D] = useState(load)
-  const [page, P] = useState('rates')
-  const [collapsed, C] = useState(false)
-  const [mobile, M] = useState(false)
-  const [toast, T] = useState(null)
-  const [stored, ST] = useState(true)
-  const [theme, setTheme] = useState(getInitialTheme)
+  const [page, P] =
+    useState('dashboard')
 
-  // ==========================================
-  // RESPONSIVE SCREEN DETECTION
-  // ==========================================
+  const [client, CL] =
+    useState('')
 
-  const [isMobile, setIsMobile] = useState(
-    () => window.innerWidth < 1024
-  )
+  const [reviewTableId, RT] =
+    useState('')
+
+  const [collapsed, C] =
+    useState(false)
+
+  const [mobile, M] =
+    useState(false)
+
+  const [toast, T] =
+    useState(null)
+
+  const [stored, ST] =
+    useState(true)
+
+  const [theme, setTheme] =
+    useState(getInitialTheme)
+
+  const [isMobile, setIsMobile] =
+    useState(
+      () => window.innerWidth < 1024
+    )
+
+  // ========================================
+  // RESPONSIVE NAVIGATION
+  // ========================================
 
   useEffect(() => {
-    const mediaQuery = window.matchMedia(
+    const media = window.matchMedia(
       '(max-width: 1023px)'
     )
 
-    const handleScreenChange = event => {
+    const change = event => {
       setIsMobile(event.matches)
-
-      // Close mobile navigation when switching
-      // back to desktop.
 
       if (!event.matches) {
         M(false)
       }
     }
 
-    setIsMobile(mediaQuery.matches)
+    setIsMobile(media.matches)
 
-    mediaQuery.addEventListener(
+    media.addEventListener(
       'change',
-      handleScreenChange
+      change
     )
 
-    return () => {
-      mediaQuery.removeEventListener(
+    return () =>
+      media.removeEventListener(
         'change',
-        handleScreenChange
+        change
       )
-    }
   }, [])
 
-  // ==========================================
-  // DARK / LIGHT MODE
-  // ==========================================
+  // ========================================
+  // THEME PERSISTENCE
+  // ========================================
 
   useEffect(() => {
     document.documentElement.classList.toggle(
@@ -115,30 +430,20 @@ export default function App() {
         'freightwise-theme',
         theme
       )
-    } catch {
-      // Theme still works without localStorage.
-    }
+    } catch {}
   }, [theme])
 
-  const toggleTheme = () => {
-    setTheme(current =>
-      current === 'dark'
-        ? 'light'
-        : 'dark'
-    )
-  }
-
-  // ==========================================
-  // SAVE PRICING CONFIGURATION
-  // ==========================================
+  // ========================================
+  // WORKSPACE PERSISTENCE
+  // ========================================
 
   useEffect(() => {
-    ST(save(data))
-  }, [data])
+    ST(saveWorkspace(workspace))
+  }, [workspace])
 
-  // ==========================================
-  // NOTIFICATIONS
-  // ==========================================
+  // ========================================
+  // TOAST NOTIFICATIONS
+  // ========================================
 
   useEffect(() => {
     if (!toast) return
@@ -149,44 +454,16 @@ export default function App() {
     )
 
     return () => clearTimeout(timer)
-
   }, [toast])
 
-  const notify = (
-    message,
-    error = false
-  ) => {
-    T({ message, error })
-  }
-
-  // ==========================================
-  // NAVIGATION
-  // ==========================================
-
-  const navigate = p => {
-    P(p)
-    M(false)
-  }
-
-  const nav = [
-    [
-      'rates',
-      'Rate Management',
-      Table2
-    ],
-    [
-      'calculator',
-      'Shipping Calculator',
-      Calculator
-    ]
-  ]
-
-  // Close mobile navigation using Escape.
+  // ========================================
+  // ESCAPE KEY
+  // ========================================
 
   useEffect(() => {
     if (!mobile) return
 
-    const handleEscape = event => {
+    const close = event => {
       if (event.key === 'Escape') {
         M(false)
       }
@@ -194,73 +471,247 @@ export default function App() {
 
     window.addEventListener(
       'keydown',
-      handleEscape
+      close
     )
 
-    return () => {
+    return () =>
       window.removeEventListener(
         'keydown',
-        handleEscape
+        close
       )
-    }
   }, [mobile])
+
+  // ========================================
+  // NOTIFICATION HELPER
+  // ========================================
+
+  const notify = (
+    message,
+    error = false
+  ) => {
+    T({
+      message,
+      error
+    })
+  }
+
+  // ========================================
+  // STANDARD NAVIGATION
+  // ========================================
+
+  const navigate = next => {
+    P(next)
+    CL('')
+    RT('')
+    M(false)
+  }
+
+  // ========================================
+  // CLIENT QUICK CALCULATE
+  // ========================================
+
+  const quickCalculate = clientId => {
+    const selectedClient =
+      workspace.clients.find(
+        item =>
+          item.id === clientId &&
+          item.status === 'active'
+      )
+
+    if (!selectedClient) {
+      notify(
+        'The selected client is unavailable or inactive.',
+        true
+      )
+
+      return
+    }
+
+    CL(clientId)
+    RT('')
+    P('calculator')
+    M(false)
+  }
+
+  // ========================================
+  // REVIEW RATE NAVIGATION
+  // ========================================
+
+  const reviewRate = (
+    type,
+    tableId
+  ) => {
+    if (
+      !['publish', 'custom'].includes(type)
+    ) {
+      notify(
+        'Invalid rate table type.',
+        true
+      )
+
+      return
+    }
+
+    const table =
+      workspace.rateTables.find(
+        item =>
+          item.id === tableId &&
+          item.type === type
+      )
+
+    if (!table) {
+      notify(
+        'Rate table not found.',
+        true
+      )
+
+      return
+    }
+
+    CL('')
+    RT(tableId)
+    P(type)
+    M(false)
+  }
+
+  // ========================================
+  // PAGE INFORMATION
+  // ========================================
+
+  const pageName = navigation
+    .flatMap(group => group.items)
+    .find(([id]) => id === page)?.[1]
+
+  const common = {
+    workspace,
+    setWorkspace: W,
+    notify
+  }
+
+  // ========================================
+  // PAGE ROUTING
+  // ========================================
+
+  const renderPage = () => {
+    switch (page) {
+      case 'clients':
+        return (
+          <Clients
+            {...common}
+            onCalculate={quickCalculate}
+          />
+        )
+
+      case 'publish':
+        return (
+          <RateTables
+            key={`publish-${reviewTableId}`}
+            type="publish"
+            initialTableId={reviewTableId}
+            {...common}
+          />
+        )
+
+      case 'custom':
+        return (
+          <RateTables
+            key={`custom-${reviewTableId}`}
+            type="custom"
+            initialTableId={reviewTableId}
+            {...common}
+          />
+        )
+
+      case 'calculator':
+        return (
+          <ClientCalculator
+            key={client}
+            initialClient={client}
+            {...common}
+          />
+        )
+
+      case 'batch':
+        return (
+          <BatchCalculator
+            {...common}
+          />
+        )
+
+      case 'negotiation':
+        return (
+          <NegotiationSimulator
+            {...common}
+          />
+        )
+
+      case 'diagnostics':
+        return (
+          <RateDiagnostics
+            {...common}
+            onReviewRate={reviewRate}
+          />
+        )
+
+      default:
+        return (
+          <Dashboard
+            workspace={workspace}
+            navigate={navigate}
+            onReviewRate={reviewRate}
+          />
+        )
+    }
+  }
+
+  // ========================================
+  // APPLICATION LAYOUT
+  // ========================================
 
   return (
     <div className="app-shell">
+      {/* MOBILE OVERLAY */}
 
-      {/* ======================================
-          MOBILE NAVIGATION OVERLAY
-          ====================================== */}
-
-      {isMobile && mobile && (
-
+      {mobile && isMobile && (
         <button
           type="button"
+          className="mobile-nav-overlay"
           aria-label="Close navigation"
           onClick={() => M(false)}
-          className="mobile-nav-overlay"
         />
-
       )}
 
-
-      {/* ======================================
-          SIDEBAR
-          ====================================== */}
+      {/* SIDEBAR */}
 
       <aside
         id="main-sidebar"
-        className={`sidebar
-          ${collapsed && !isMobile ? 'collapsed' : ''}
-          ${mobile && isMobile ? 'mobile-open' : ''}
-        `}
+
+        className={`sidebar ${
+          collapsed && !isMobile
+            ? 'collapsed'
+            : ''
+        } ${
+          mobile && isMobile
+            ? 'mobile-open'
+            : ''
+        }`}
       >
-
-        {/* Brand */}
-
         <div className="brand">
-
           <div className="brand-mark">
             <PackageCheck size={23} />
           </div>
 
           <div className="brand-text">
-
             <strong>
               Freight<span>Wise</span>
             </strong>
 
             <small>
-              Pricing workspace
+              Intelligent pricing workspace
             </small>
-
           </div>
 
-
-          {/* Mobile sidebar close button */}
-
           {isMobile && (
-
             <button
               type="button"
               className="mobile-sidebar-close"
@@ -269,316 +720,214 @@ export default function App() {
             >
               <X size={20} />
             </button>
-
           )}
-
         </div>
 
+        {/* NAVIGATION GROUPS */}
 
-        {/* Navigation label */}
+        <div className="fw-navigation">
+          {navigation.map(group => (
+            <div key={group.label}>
+              <div className="nav-label">
+                {group.label}
+              </div>
 
-        <div className="nav-label">
-          WORKSPACE
-        </div>
+              <nav>
+                {group.items.map(
+                  ([id, label, Icon]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      title={label}
 
+                      onClick={() =>
+                        navigate(id)
+                      }
 
-        {/* Navigation items */}
+                      aria-current={
+                        page === id
+                          ? 'page'
+                          : undefined
+                      }
 
-        <nav>
+                      className={`nav-item ${
+                        page === id
+                          ? 'active'
+                          : ''
+                      }`}
+                    >
+                      <Icon size={19} />
 
-          {nav.map(([p, label, Icon]) => (
-
-            <button
-              type="button"
-              key={p}
-              onClick={() => navigate(p)}
-              title={label}
-              aria-current={
-                page === p
-                  ? 'page'
-                  : undefined
-              }
-              className={`nav-item ${
-                page === p ? 'active' : ''
-              }`}
-            >
-
-              <Icon size={19} />
-
-              <span>{label}</span>
-
-            </button>
-
+                      <span>{label}</span>
+                    </button>
+                  )
+                )}
+              </nav>
+            </div>
           ))}
+        </div>
 
-        </nav>
-
-
-        {/* Sidebar footer */}
+        {/* SIDEBAR FOOTER */}
 
         <div className="sidebar-footer">
-
           <Globe size={18} />
 
           <div>
-
             <strong>
               Philippines · PHP
             </strong>
 
             <small>
-              Frontend demo v1.0
+              FreightWise v2.0
             </small>
-
           </div>
-
         </div>
-
       </aside>
 
-
-      {/* ======================================
-          MAIN PANEL
-          ====================================== */}
+      {/* MAIN PANEL */}
 
       <main className="main-panel">
-
-
-        {/* ====================================
-            TOP NAVIGATION BAR
-            ==================================== */}
-
         <header className="topbar">
-
-
-          {/* Desktop sidebar toggle */}
-
-          {!isMobile && (
-
+          {!isMobile ? (
             <Button
               type="button"
               variant="ghost"
               className="desktop-sidebar-toggle px-2"
+
               onClick={() =>
-                C(current => !current)
+                C(old => !old)
               }
-              aria-label={
-                collapsed
-                  ? 'Expand sidebar'
-                  : 'Collapse sidebar'
-              }
-              aria-expanded={!collapsed}
+
+              aria-label="Toggle sidebar"
               aria-controls="main-sidebar"
-              title={
-                collapsed
-                  ? 'Expand sidebar'
-                  : 'Collapse sidebar'
-              }
+              aria-expanded={!collapsed}
             >
-
               <PanelLeft size={19} />
-
             </Button>
-
-          )}
-
-
-          {/* Mobile hamburger menu */}
-
-          {isMobile && (
-
+          ) : (
             <Button
               type="button"
               variant="ghost"
               className="mobile-menu-btn px-2"
+
               onClick={() => M(true)}
-              aria-label="Open navigation menu"
-              aria-expanded={mobile}
+
+              aria-label="Open menu"
               aria-controls="main-sidebar"
-              title="Open menu"
+              aria-expanded={mobile}
             >
-
               <Menu size={20} />
-
             </Button>
-
           )}
-
-
-          {/* Header separator */}
 
           <span className="topbar-divider" />
 
-
-          {/* Breadcrumb navigation */}
-
           <span className="hidden sm:inline text-slate-500">
-
             Workspace
-
           </span>
 
           <ChevronRight
-            className="hidden sm:block text-slate-400"
             size={14}
+            className="hidden sm:block text-slate-400"
           />
 
           <span className="font-medium">
-
-            {page === 'rates'
-              ? 'Rate Management'
-              : 'Shipping Calculator'}
-
+            {pageName}
           </span>
 
-
-          {/* ==================================
-              HEADER RIGHT ACTIONS
-              ================================== */}
+          {/* THEME TOGGLE */}
 
           <div className="ml-auto flex items-center gap-3">
-
-            <span className="text-xs text-slate-500 hidden md:block">
-
-              Domestic freight
-
-            </span>
-
-
-            {/* Dark / Light Mode Toggle */}
-
             <button
               type="button"
               className="theme-toggle"
-              onClick={toggleTheme}
+
               aria-label={
                 theme === 'dark'
                   ? 'Switch to light mode'
                   : 'Switch to dark mode'
               }
+
               title={
                 theme === 'dark'
-                  ? 'Switch to light mode'
-                  : 'Switch to dark mode'
+                  ? 'Light mode'
+                  : 'Dark mode'
+              }
+
+              onClick={() =>
+                setTheme(current =>
+                  current === 'dark'
+                    ? 'light'
+                    : 'dark'
+                )
               }
             >
-
               {theme === 'dark'
                 ? <Sun size={18} />
                 : <Moon size={18} />}
-
             </button>
-
           </div>
-
         </header>
 
-
-        {/* ====================================
-            PAGE CONTENT
-            ==================================== */}
+        {/* PAGE CONTENT */}
 
         <div className="content">
-
-
-          {/* Browser storage warning */}
-
           {!stored && (
-
             <div
-              role="alert"
               className="notice"
+              role="alert"
             >
-
               <AlertTriangle size={18} />
 
               Browser storage is unavailable.
-              Changes may be lost on reload.
-
+              Changes may not persist after refreshing.
             </div>
-
           )}
 
-
-          {/* Active page */}
-
-          {page === 'rates' ? (
-
-            <Rates
-              data={data}
-              setData={D}
-              notify={notify}
-            />
-
-          ) : (
-
-            <CalculatorPage
-              data={data}
-              notify={notify}
-            />
-
-          )}
-
-
-          {/* Footer */}
+          {renderPage()}
 
           <footer>
-
-            FreightWise · Smarter freight pricing ·
-            Sample rates for demonstration only
-
+            FreightWise v2.0 · Smarter Freight Pricing ·
+            Demonstration rates only
           </footer>
-
         </div>
-
       </main>
 
-
-      {/* ======================================
-          TOAST NOTIFICATIONS
-          ====================================== */}
+      {/* TOAST */}
 
       {toast && (
-
         <div
-          role="status"
           className="toast"
+
+          role={
+            toast.error
+              ? 'alert'
+              : 'status'
+          }
         >
-
           {toast.error ? (
-
             <AlertTriangle
               size={18}
               className="text-red-600"
             />
-
           ) : (
-
             <CheckCircle2
               size={18}
               className="text-teal-700"
             />
-
           )}
 
-          <span>
-            {toast.message}
-          </span>
+          <span>{toast.message}</span>
 
           <button
             type="button"
-            onClick={() => T(null)}
             aria-label="Dismiss notification"
+            onClick={() => T(null)}
           >
-
             <X size={16} />
-
           </button>
-
         </div>
-
       )}
-
     </div>
   )
 }
