@@ -11,12 +11,13 @@ export function loadWorkspace() {
       const parsed = JSON.parse(raw)
 
       if (
-        parsed.schemaVersion === 2 &&
+        [2, 3].includes(parsed.schemaVersion) &&
         Array.isArray(parsed.clients) &&
         Array.isArray(parsed.rateTables) &&
         Array.isArray(parsed.history)
       ) {
-        return parsed
+        // Preserve all records. Legacy tables stay explicitly unclassified.
+        return parsed.schemaVersion === 3 ? parsed : { ...parsed, schemaVersion: 3 }
       }
     }
   } catch {

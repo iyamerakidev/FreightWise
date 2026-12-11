@@ -6,6 +6,7 @@ import {
   Plus,
   Trash2,
   Calculator
+  ,WandSparkles
 } from 'lucide-react'
 
 import {
@@ -20,12 +21,14 @@ import {
   strategies,
   money,
   availableOrigins,
-  availableDestinations
+  availableDestinations,
+  newScenario
 } from '../lib/pricing.js'
 
 import {
   uid,
   eligibleTables,
+  rateStrategy, rateBasis, demoShipment,
   calculateBatch
 } from '../lib/workspace.js'
 
@@ -33,7 +36,7 @@ const newRow = () => ({
   id: uid(),
   origin: '',
   destination: '',
-  weight: ''
+  weight: '', cbm: ''
 })
 
 export default function BatchCalculator({
@@ -59,7 +62,9 @@ export default function BatchCalculator({
     t => t.id === settings.rateTableId
   )
 
-  const config = table?.pricing[settings.strategy]
+  const strategy = rateStrategy(table, settings.strategy)
+  const basis = rateBasis(table, strategy)
+  const config = table?.pricing[strategy]
 
   const origins = config
     ? availableOrigins(config)
@@ -171,7 +176,7 @@ export default function BatchCalculator({
 
               {options.map(t => (
                 <option key={t.id} value={t.id}>
-                  {t.name}
+                  {t.chargeCode || t.code} · {t.name}
                 </option>
               ))}
             </Select>
@@ -179,7 +184,8 @@ export default function BatchCalculator({
 
           <Field label="Pricing Strategy" required>
             <Select
-              value={settings.strategy}
+              value={strategy}
+              disabled={Boolean(table?.pricingOption)}
               onChange={e =>
                 changeSetting('strategy', e.target.value)
               }
@@ -213,6 +219,18 @@ export default function BatchCalculator({
           >
             <Plus size={16} /> Add Shipment
           </Button>
+          <Button type="button" variant="outline" onClick={() => {
+            if ((settings.clientId || settings.strategy !== 'minimum' || rows.some(row => row.origin || row.destination || row.weight || row.cbm)) &&
+                !window.confirm('Replace the current batch with fictional demo shipments?')) return
+            const shipment = demoShipment(workspace, settings.strategy, 'all', settings.clientId)
+            if (!shipment) { window.alert('No eligible rate has a valid demo shipment.'); return }
+            const { clientId, rateType, rateTableId, strategy: demoStrategy, ...row } = shipment
+            const selected = eligibleTables(workspace, clientId, rateType).find(rate => rate.id === rateTableId)
+            const second = newScenario(selected.pricing, row, demoStrategy)
+            S({ clientId, rateType, rateTableId, strategy: demoStrategy })
+            R([row, second.origin ? second : row].map(details => ({ ...details, id: uid() })))
+            RES(null)
+          }}><WandSparkles size={15}/> Auto-Fill Demo</Button>
         </div>
 
         <div className="fw-table-scroll">
@@ -222,7 +240,7 @@ export default function BatchCalculator({
                 <th>#</th>
                 <th>Origin</th>
                 <th>Destination</th>
-                <th>Weight (kg)</th>
+                <th>{basis === 'CBM' ? 'Volume (CBM)' : 'Weight (kg)'}</th>
                 <th>Freight Charge</th>
                 <th>Action</th>
               </tr>
@@ -286,11 +304,11 @@ export default function BatchCalculator({
                     <td>
                       <Input
                         type="number"
-                        min="1"
-                        step="1"
-                        value={row.weight}
+                        min={basis === 'CBM' ? '0.01' : '1'}
+                        step={basis === 'CBM' ? 'any' : '1'}
+                        value={basis === 'CBM' ? row.cbm : row.weight}
                         onChange={e => updateRow(
-                          row.id, 'weight', e.target.value
+                          row.id, basis === 'CBM' ? 'cbm' : 'weight', e.target.value
                         )}
                       />
                     </td>

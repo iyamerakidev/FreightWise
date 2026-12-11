@@ -1002,12 +1002,13 @@ export default function Clients({
 
             <tbody>
               {clients.map(client => {
-                const assignedCount =
+                const assignedRates =
                   workspace.rateTables.filter(
                     table =>
                       table.type === 'custom' &&
                       table.clientId === client.id
-                  ).length
+                  )
+                const assignedCount = assignedRates.length
 
                 return (
                   <tr key={client.id}>
@@ -1049,6 +1050,7 @@ export default function Clients({
                       <span className="client-rate-count">
                         {assignedCount}
                       </span>
+                      {assignedRates.length > 0 && <div className="fw-muted mt-1">{assignedRates.map(rate=>rate.chargeCode || rate.code).join(', ')}</div>}
                     </td>
 
                     <td>
@@ -1177,7 +1179,7 @@ export default function Clients({
                   onClick={requestAutoFill}
                 >
                   <Wand2 size={16} />
-                  Auto-Fill Sample
+                  Auto-Fill Demo
                 </Button>
               )}
 
@@ -1485,7 +1487,7 @@ export default function Clients({
                     ? 'Reset Form'
 
                   : confirmation.kind === 'autofill'
-                    ? 'Auto-Fill Sample'
+                    ? 'Auto-Fill Demo'
 
                   : confirmation.status === 'active'
                     ? 'Activate Client'

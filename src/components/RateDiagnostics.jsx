@@ -1,5 +1,6 @@
 
 import React, {
+  useEffect,
   useState,
   useMemo
 } from 'react'
@@ -18,6 +19,7 @@ import {
   RotateCcw,
   Check,
   Layers
+  ,WandSparkles
 } from 'lucide-react'
 
 import {
@@ -40,17 +42,22 @@ import {
 
 import {
   inspectRateTable,
+  filterDiagnosticIssues,
   applySuggestedFix,
   previewAllFixes
 } from '../lib/rateResolution.js'
 
 const PAGE_SIZE = 5
 
+
+const emptyAcknowledgments = {}
+
 export default function RateDiagnostics({
   workspace,
   setWorkspace,
   notify,
-  onReviewRate
+  onReviewRate,
+  onVisibleFindings
 }) {
   // ========================================
   // STATE
@@ -75,15 +82,13 @@ export default function RateDiagnostics({
     useState('')
 
   const acknowledgments =
-    workspace.diagnosticAcknowledgments || {}
+    workspace.diagnosticAcknowledgments || emptyAcknowledgments
 
   // ========================================
   // REPORTS
   // ========================================
 
-  const reports = useMemo(() => {
-    if (!scanned) return []
-
+  const filteredTables = useMemo(() => {
     return workspace.rateTables
       .filter(table =>
         filter === 'all' ||
@@ -98,15 +103,16 @@ export default function RateDiagnostics({
 
         issues: inspectRateTable(
           table,
-          version
+          version,
+          workspace.rateTables
         )
       }))
   }, [
     workspace.rateTables,
     filter,
-    version,
-    scanned
+    version
   ])
+  const reports = scanned ? filteredTables : []
 
   const allIssues = reports.flatMap(
     report => report.issues
@@ -145,51 +151,12 @@ export default function RateDiagnostics({
   // SEARCH AND FILTER
   // ========================================
 
-  function visibleIssues(report) {
-    return report.issues.filter(issue => {
-      const reviewed =
-        Boolean(acknowledgments[issue.id])
-
-      const searchable = [
-        report.table.name,
-        report.table.code,
-        issue.message,
-        issue.strategyLabel,
-        issue.origin,
-        issue.destination
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-
-      const matchesQuery =
-        searchable.includes(
-          query.trim().toLowerCase()
-        )
-
-      const matchesSeverity =
-        severity === 'all' ||
-
-        (
-          severity === 'warning' &&
-          issue.level === 'warning' &&
-          !reviewed
-        ) ||
-
-        (
-          severity === 'error' &&
-          issue.level === 'error'
-        ) ||
-
-        (
-          severity === 'acknowledged' &&
-          issue.level === 'warning' &&
-          reviewed
-        )
-
-      return matchesQuery && matchesSeverity
-    })
-  }
+  const visibleIssues = report => filterDiagnosticIssues(report, query, severity, acknowledgments, version)
+  useEffect(() => {
+    onVisibleFindings?.(filteredTables.flatMap(report =>
+      filterDiagnosticIssues(report, query, severity, acknowledgments, version)
+    ))
+  }, [filteredTables, query, severity, acknowledgments, onVisibleFindings, version])
 
   const visibleReports = reports.filter(
     report =>
@@ -575,14 +542,14 @@ export default function RateDiagnostics({
 
             <p className="diagnostic-description">
               A heavier shipment produces a lower
-              freight charge at the next weight
+              freight charge at the next quantity
               bracket.
             </p>
 
             <div className="diagnostic-comparison">
               <div className="diagnostic-value">
                 <span>
-                  {issue.previousWeight} kg charge
+                  {issue.previousWeight} {issue.unit || 'kg'} charge
                 </span>
 
                 <strong>
@@ -592,7 +559,7 @@ export default function RateDiagnostics({
 
               <div className="diagnostic-value">
                 <span>
-                  {issue.nextWeight} kg charge
+                  {issue.nextWeight} {issue.unit || 'kg'} charge
                 </span>
 
                 <strong>
@@ -615,7 +582,7 @@ export default function RateDiagnostics({
                   <span>Current Rate</span>
 
                   <strong>
-                    {money(issue.currentRate)}/kg
+                    {money(issue.currentRate)}/{issue.unit || 'kg'}
                   </strong>
                 </div>
 
@@ -625,7 +592,7 @@ export default function RateDiagnostics({
                   <span>Suggested Rate</span>
 
                   <strong className="fw-success">
-                    {money(issue.suggestedRate)}/kg
+                    {money(issue.suggestedRate)}/{issue.unit || 'kg'}
                   </strong>
                 </div>
               </div>
@@ -834,7 +801,7 @@ export default function RateDiagnostics({
 
           <Field label="Search">
             <Input
-              placeholder="Search routes or rate tables..."
+              placeholder="Search routes, rate tables, or charge codes..."
 
               value={query}
 
@@ -847,6 +814,7 @@ export default function RateDiagnostics({
         </div>
 
         <div className="fw-actions mt-4">
+          <Button type="button" variant="outline" onClick={()=>{if((filter!=='all'||version!=='latest'||severity!=='all'||query)&&!window.confirm('Replace diagnostic filters with a demo selection?'))return;const table=workspace.rateTables.find(t=>tableStatus(t)!=='draft')||workspace.rateTables[0];F(table?.type||'all');V('latest');SEV('all');Q(table?.draftClassification?.chargeCode || table?.chargeCode || table?.code || '');S(false);PG({})}}><WandSparkles size={15}/> Auto-Fill Demo</Button>
           <Button
             type="button"
             variant="outline"
@@ -1297,7 +1265,7 @@ export default function RateDiagnostics({
                     <strong>
                       {money(
                         confirmation.issue.currentRate
-                      )}/kg
+                      )}/{confirmation.issue.unit || 'kg'}
                     </strong>
                   </div>
 
@@ -1307,13 +1275,13 @@ export default function RateDiagnostics({
                     <strong className="fw-success">
                       {money(
                         confirmation.issue.suggestedRate
-                      )}/kg
+                      )}/{confirmation.issue.unit || 'kg'}
                     </strong>
                   </div>
                 </div>
 
                 <p className="fw-muted">
-                  Other weight boundaries may require
+                  Other quantity boundaries may require
                   additional review after applying
                   this correction.
                 </p>
@@ -1408,7 +1376,7 @@ export default function RateDiagnostics({
                             {money(change.proposedRate)}
                           </strong>
 
-                          <small>/kg</small>
+                          <small>/{change.unit || 'kg'}</small>
                         </div>
                       </div>
                     )

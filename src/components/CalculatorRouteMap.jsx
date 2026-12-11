@@ -6,13 +6,14 @@ import { getCoordinates } from '../data/coordinates.js'
 
 const cache = new Map()
 
-export default function CalculatorRouteMap({ origin, destination }) {
+export default function CalculatorRouteMap({ origin, destination, freightMode }) {
   const mapRef = useRef(null)
   const [info, setInfo] = useState(null)
   const start = getCoordinates(origin)
   const end = getCoordinates(destination)
   const ready = Boolean(origin && destination && start && end)
-  const key = JSON.stringify([origin, destination])
+  const endpointOnly = ['AIR', 'SEA'].includes(freightMode)
+  const key = JSON.stringify([origin, destination, endpointOnly])
   const current = info?.key === key ? info : null
 
   useEffect(() => {
@@ -50,6 +51,11 @@ export default function CalculatorRouteMap({ origin, destination }) {
     async function load() {
       setInfo({ key, loading: true })
       try {
+        if (endpointOnly) {
+          draw([start, end], true)
+          setInfo({ key, distance: L.latLng(start).distanceTo(L.latLng(end)) / 1000, fallback: true })
+          return
+        }
         if (start[0] === end[0] && start[1] === end[1]) {
           setInfo({ key, distance: 0, duration: 0, same: true })
           return
@@ -76,7 +82,7 @@ export default function CalculatorRouteMap({ origin, destination }) {
     }
     load()
     return () => { active = false; controller.abort(); clearTimeout(timeout); cancelAnimationFrame(frame); observer?.disconnect(); map.remove() }
-  }, [origin, destination, ready, key])
+  }, [origin, destination, ready, key, endpointOnly])
 
   const minutes = Math.round(current?.duration ?? 0)
   const time = `${Math.floor(minutes / 60) ? `${Math.floor(minutes / 60)} hr ` : ''}${minutes % 60} min`
@@ -87,9 +93,9 @@ export default function CalculatorRouteMap({ origin, destination }) {
       <div className="calculator-route-endpoints"><span><MapPin size={15}/>{origin}</span><i aria-hidden="true"/><span><MapPin size={15}/>{destination}</span></div>
       {ready ? <div className="route-map-wrapper"><div ref={mapRef} className="route-leaflet-map calculator-leaflet-map"/>{(!current || current.loading) && <div className="route-loading" role="status">Loading route…</div>}</div> : <div className="location-map-empty"><MapPin size={26}/><p>Coordinates unavailable for this route.</p></div>}
       <div className="route-map-details">
-        {ready && current && !current.loading && <><div className="route-map-stats"><div><small>{current.fallback ? 'Straight-line distance' : 'Route distance'}</small><strong>{current.distance.toLocaleString('en-PH', { maximumFractionDigits: 1 })} km</strong></div><div><small>Estimated driving time</small><strong>{current.fallback ? 'Unavailable' : time}</strong></div></div>
-        <p className={current.fallback ? 'route-map-warning' : 'route-map-disclaimer'}>{current.same ? 'Both selections use the same approximate reference point.' : current.fallback ? 'Driving route unavailable. Dashed line shows geographic connection only.' : 'Indicative driving route; actual freight routes and delivery times may vary.'}</p></>}
-        <a className="location-map-link" href={fullMap} target="_blank" rel="noopener noreferrer"><ExternalLink size={14}/> View full route</a>
+        {ready && current && !current.loading && <><div className="route-map-stats"><div><small>{current.fallback ? 'Straight-line distance' : 'Route distance'}</small><strong>{current.distance.toLocaleString('en-PH', { maximumFractionDigits: 1 })} km</strong></div>{!endpointOnly && <div><small>Estimated driving time</small><strong>{current.fallback ? 'Unavailable' : time}</strong></div>}</div>
+        <p className={current.fallback ? 'route-map-warning' : 'route-map-disclaimer'}>{endpointOnly ? 'Dashed line shows the geographic connection between the configured endpoints.' : current.same ? 'Both selections use the same approximate reference point.' : current.fallback ? 'Driving route unavailable. Dashed line shows geographic connection only.' : 'Indicative driving route; actual freight routes and delivery times may vary.'}</p></>}
+        {!endpointOnly && <a className="location-map-link" href={fullMap} target="_blank" rel="noopener noreferrer"><ExternalLink size={14}/> View full route</a>}
       </div>
     </>}
   </section>

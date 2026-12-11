@@ -1,5 +1,5 @@
 
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 
 import {
   Plus,
@@ -22,7 +22,8 @@ import {
   Eye,
   ChevronDown,
   RotateCcw,
-  Check
+  Check,
+  WandSparkles
 } from 'lucide-react'
 
 import {
@@ -42,12 +43,21 @@ import {
   today,
   createRateTable,
   tableStatus,
-  publishDraft
+  publishDraft,
+  freightModes,
+  serviceModes,
+  chargeBases,
+  pricingOptions,
+  buildChargeCode,
+  chargeCodeError,
+  classificationError,
+  demoRateFields
 } from '../lib/workspace.js'
 
 import {
   money
 } from '../lib/pricing.js'
+import { defaultsForBasis, pricingForBasis } from '../lib/pricing.js'
 
 import {
   inspectRateTable,
@@ -64,20 +74,109 @@ const empty = {
   clientId: '',
   sourceId: '',
   effectiveDate: '',
-  expiryDate: ''
+  expiryDate: '',
+  freightMode: 'AIR', serviceMode: 'Door to Door', chargeBasis: 'KG', pricingOption: 'Fixed Bracket Pricing', identifier: 'STANDARD', chargeCode: 'AIR_D2D_STANDARD'
 }
 
 // ==========================================
 // MAIN COMPONENT
 // ==========================================
 
+const classificationFields = [
+  ['freightMode', 'Freight Mode', freightModes],
+  ['serviceMode', 'Service Mode', serviceModes],
+  ['chargeBasis', 'Charge Basis', chargeBases],
+  ['pricingOption', 'Pricing Option', pricingOptions]
+]
+
+function ClassificationFields({ values, onChange, locked = false, lockedService = false, codeError = '' }) {
+  return <div className="grid gap-3 sm:grid-cols-2">
+    {classificationFields.map(([field, label, options]) => (
+      <Field key={field} label={label} required>
+        <Select value={values[field] || ''} disabled={lockedService && ['freightMode', 'serviceMode'].includes(field)}
+          onChange={event => onChange(field, event.target.value)}>
+          <option value="">Select {label.toLowerCase()}</option>
+          {options.map(option => <option key={option} value={option}>{option === 'KG' ? 'Kilo (KG)' : option}</option>)}
+        </Select>
+      </Field>
+    ))}
+    <Field label="Charge Code Identifier" required>
+      <Input value={values.identifier || ''} readOnly={locked}
+        onChange={event => onChange('identifier', event.target.value)} placeholder="STANDARD"/>
+    </Field>
+    <Field label="Charge Code Preview" required error={codeError}>
+      <Input value={values.chargeCode || ''} readOnly error={codeError} aria-label="Generated charge code"/>
+    </Field>
+  </div>
+}
+
+function DraftClassification({ table, workspace, onSave, notify }) {
+  const original = table.draftClassification || table
+  const [values, setValues] = useState(() => ({
+    ...Object.fromEntries(classificationFields.map(([field]) => [field, original[field] || ''])),
+    identifier: original.chargeCode?.split('_').slice(2).join('_') || '',
+    chargeCode: original.chargeCode || ''
+  }))
+  const locked = Boolean(table.pricing && table.chargeCode)
+  const lockedService = locked && buildChargeCode(values) === table.chargeCode &&
+    table.freightMode === values.freightMode && table.serviceMode === values.serviceMode
+  const error = classificationError(workspace, values, table.id)
+  const basis = table.draftPricing.minimum?.basis || 'KG'
+  const change = (field, value) => {
+    setValues(previous => {
+      const next = { ...previous, [field]: value }
+      if (!locked) next.chargeCode = buildChargeCode(next)
+      return next
+    })
+  }
+
+  return <Card className="fw-panel">
+    <div className="fw-actions fw-between mb-3">
+      <h2>Draft Charge Code Configuration</h2>
+      <Button variant="outline" onClick={() => {
+        if (Object.values(values).some(Boolean) && !window.confirm('Replace the editable draft classifications with demo values?')) return
+        const freightMode = values.freightMode || 'AIR'
+        const serviceMode = values.serviceMode || 'Door to Door'
+        const demo = demoRateFields(workspace, freightMode, serviceMode, table.type)
+        setValues({
+          freightMode, serviceMode, chargeBasis: basis,
+          pricingOption: values.pricingOption || pricingOptions[0],
+          identifier: locked ? values.identifier : demo.identifier,
+          chargeCode: locked ? values.chargeCode : demo.chargeCode
+        })
+      }}><WandSparkles size={16}/> Auto-Fill Demo</Button>
+    </div>
+    {locked && <p className="fw-muted mb-3">
+      {table.type === 'custom' ? 'The saved custom rate’s charge code is locked.' : 'The published charge code is locked.'}{' '}
+      Draft freight and service modes must match it.
+    </p>}
+    <ClassificationFields values={values} onChange={change} locked={locked} lockedService={lockedService} codeError={values.chargeCode ? error : ''}/>
+    <Button className="mt-3" disabled={Boolean(error)} onClick={() => {
+      if (values.chargeBasis !== basis && !window.confirm('Changing the charge basis will replace both draft pricing schedules with defaults. Continue?')) return
+      const { identifier, ...draftClassification } = values
+      onSave(old => ({
+        ...old,
+        draftClassification,
+        draftPricing: values.chargeBasis === basis ? old.draftPricing : defaultsForBasis(values.chargeBasis),
+        updatedAt: new Date().toISOString()
+      }))
+      notify('Draft classifications saved.')
+    }}>Save Draft Classifications</Button>
+  </Card>
+}
+
 export default function RateTables({
   type,
   workspace,
   setWorkspace,
   notify,
-  initialTableId = ''
+  initialTableId = '',
+  copilotSuggestion,
+  consumeSuggestion
 }) {
+  const saving = useRef(false)
+  const confirming = useRef(null)
+  const [classificationFilters, setClassificationFilters] = useState({})
   const [draft, F] =
     useState(null)
 
@@ -113,6 +212,23 @@ export default function RateTables({
 
   const isPublish =
     type === 'publish'
+  const blockingErrorsMessage = isPublish
+    ? 'Resolve all blocking errors before publishing.'
+    : 'Resolve all blocking errors before saving the custom rate.'
+
+  useEffect(() => {
+    if (copilotSuggestion?.type !== 'rate' || copilotSuggestion.data.rateType !== type) return
+    const { questions, valid, rateType, ...classification } = copilotSuggestion.data
+    saving.current = false
+    F({
+      ...empty, ...classification, effectiveDate: today(),
+      name: `Copilot ${classification.freightMode} ${classification.serviceMode} ${classification.identifier}`.slice(0, 100)
+    })
+    S('')
+    E('')
+    M('editor')
+    consumeSuggestion(null)
+  }, [consumeSuggestion, copilotSuggestion, type])
 
   const title = isPublish
     ? 'Publish Rates'
@@ -148,6 +264,7 @@ export default function RateTables({
       table => table.id === selectedId
     )
 
+  const workingClassification = selected?.draftClassification || selected
   const getClientName = clientId =>
     workspace.clients.find(
       client => client.id === clientId
@@ -172,6 +289,8 @@ export default function RateTables({
   const tables = allTables.filter(table => {
     const searchable = [
       table.code,
+      table.chargeCode,
+      table.draftClassification?.chargeCode,
       table.name,
 
       isPublish
@@ -198,7 +317,10 @@ export default function RateTables({
     return (
       matchesQuery &&
       matchesStatus &&
-      matchesClient
+      matchesClient &&
+      Object.entries(classificationFilters).every(([field, value]) =>
+        !value || (table.draftClassification || table)[field] === value
+      )
     )
   })
 
@@ -209,7 +331,8 @@ export default function RateTables({
   const issues = selected
     ? inspectRateTable(
         selected,
-        'latest'
+        'latest',
+        workspace.rateTables
       )
     : []
 
@@ -254,6 +377,7 @@ export default function RateTables({
   // ========================================
 
   const openCreate = () => {
+    saving.current = false
     E('')
 
     F({
@@ -271,10 +395,11 @@ export default function RateTables({
     key,
     value
   ) => {
-    F(old => ({
-      ...old,
-      [key]: value
-    }))
+    F(old => {
+      const next = { ...old, [key]: value }
+      if (['freightMode', 'serviceMode', 'identifier'].includes(key)) next.chargeCode = buildChargeCode(next)
+      return next
+    })
 
     E('')
   }
@@ -291,9 +416,10 @@ export default function RateTables({
 
   const save = event => {
     event.preventDefault()
+    if (!draft || saving.current) return
+    saving.current = true
 
     try {
-      if (!draft) return
 
       if (!draft.name.trim()) {
         throw new Error(
@@ -326,6 +452,8 @@ export default function RateTables({
           'Effective date is required.'
         )
       }
+      const duplicateError = chargeCodeError(workspace, draft.chargeCode)
+      if (duplicateError) throw new Error(duplicateError)
 
       if (
         draft.expiryDate &&
@@ -369,7 +497,7 @@ export default function RateTables({
 
           pricing:
             source
-              ? clone(source.pricing)
+              ? pricingForBasis(source.pricing, draft.chargeBasis)
               : undefined
         }
       )
@@ -395,6 +523,7 @@ export default function RateTables({
       )
 
     } catch (err) {
+      saving.current = false
       E(err.message)
 
       notify(
@@ -467,9 +596,16 @@ export default function RateTables({
       return
     }
 
+    const invalidClassification = classificationError(workspace, workingClassification, selected.id)
+    if (invalidClassification) {
+      notify(invalidClassification, true)
+      M('editor')
+      return
+    }
+
     if (errors.length) {
       notify(
-        'Resolve all blocking errors before publishing.',
+        blockingErrorsMessage,
         true
       )
 
@@ -485,12 +621,17 @@ export default function RateTables({
 
       tableId: selected.id,
 
-      title: 'Publish rate changes?',
+      title: isPublish ? 'Publish rate changes?' : selected.pricing ? 'Save changes to the custom rate?' : 'Save custom rate?',
 
       message:
-        warnings.length
-          ? `This draft has ${warnings.length} unresolved warning(s). Confirm that you have reviewed these warnings before publishing.`
-          : 'The working draft will become the new published pricing configuration.'
+        isPublish
+          ? warnings.length
+            ? `This draft has ${warnings.length} unresolved warning(s). Confirm that you have reviewed these warnings before publishing.`
+            : 'The working draft will become the new published pricing configuration.'
+          : [
+              'Are you sure you want to save these changes? The Shipping Calculator will use the saved custom rate for the assigned client during the rate’s validity period.',
+              warnings.length ? `Review the ${warnings.length} unresolved warning(s) before confirming.` : ''
+            ].filter(Boolean).join(' ')
     })
   }
 
@@ -512,8 +653,10 @@ export default function RateTables({
 
       message:
         selected.pricing
-          ? 'All unpublished changes will be removed. Your existing published rates will remain unchanged.'
-          : 'This unpublished rate table will be removed.'
+          ? isPublish
+            ? 'All unpublished changes will be removed. Your existing published rates will remain unchanged.'
+            : 'This removes the working draft and keeps the saved custom rate available under its current eligibility rules.'
+          : isPublish ? 'This unpublished rate table will be removed.' : 'This custom rate draft will be removed.'
     })
   }
 
@@ -559,7 +702,9 @@ export default function RateTables({
 
       message:
         status === 'active'
-          ? `"${table.name}" will be enabled for eligible clients within its validity period.`
+          ? isPublish
+            ? `"${table.name}" will be enabled for eligible clients within its validity period.`
+            : `"${table.name}" will be available to the assigned client within its validity period.`
           : `"${table.name}" will no longer be available for new shipping calculations.`
     })
   }
@@ -582,7 +727,9 @@ export default function RateTables({
         'Apply suggested correction?',
 
       message:
-        'This correction will be applied to the working draft only. Published rates remain unchanged.'
+        isPublish
+          ? 'This correction will be applied to the working draft only. Published rates remain unchanged.'
+          : 'This correction updates the working draft only. Use Save Changes or Save Custom Rate to apply it to the Shipping Calculator.'
     })
   }
 
@@ -678,7 +825,8 @@ export default function RateTables({
   // ========================================
 
   const confirmAction = () => {
-    if (!confirmation) return
+    if (!confirmation || confirming.current === confirmation) return
+    confirming.current = confirmation
 
     try {
       const action = confirmation
@@ -711,7 +859,7 @@ export default function RateTables({
         M('editor')
 
         notify(
-          'Rate table published successfully.'
+          isPublish ? 'Rate table published successfully.' : 'Custom rate changes saved successfully.'
         )
       }
 
@@ -735,7 +883,7 @@ export default function RateTables({
           M('editor')
 
           notify(
-            'Unpublished rate table removed.'
+            isPublish ? 'Unpublished rate table removed.' : 'Custom rate draft removed.'
           )
 
         } else {
@@ -745,6 +893,7 @@ export default function RateTables({
               ...old,
 
               draftPricing: null,
+              draftClassification: null,
 
               updatedAt:
                 new Date().toISOString()
@@ -754,7 +903,7 @@ export default function RateTables({
           M('editor')
 
           notify(
-            'Draft discarded. Published rates remain unchanged.'
+            isPublish ? 'Draft discarded. Published rates remain unchanged.' : 'Draft discarded. The saved custom rate was kept.'
           )
         }
       }
@@ -874,7 +1023,8 @@ export default function RateTables({
         const currentIssue =
           inspectRateTable(
             table,
-            'latest'
+            'latest',
+            workspace.rateTables
           ).find(
             issue =>
               issue.id === action.issue.id &&
@@ -910,10 +1060,15 @@ export default function RateTables({
       closeConfirmation()
 
     } catch (err) {
-      E(err.message)
+      confirming.current = null
+      const message = isPublish ? err.message : {
+        'The published charge code cannot be changed.': 'The saved custom rate’s charge code cannot be changed.',
+        'Resolve all diagnostic errors before publishing.': 'Resolve all diagnostic errors before saving the custom rate.'
+      }[err.message] ?? err.message
+      E(message)
 
       notify(
-        err.message,
+        message,
         true
       )
     }
@@ -927,6 +1082,7 @@ export default function RateTables({
     Q('')
     SF('all')
     CF('all')
+    setClassificationFilters({})
   }
 
   // ========================================
@@ -973,7 +1129,7 @@ export default function RateTables({
                 {confirmation.issue.previousWeight}
                 {'–'}
                 {confirmation.issue.nextWeight}
-                {' kg'}
+                {` ${confirmation.issue.unit || 'kg'}`}
               </p>
 
               <div className="diagnostic-comparison">
@@ -983,7 +1139,7 @@ export default function RateTables({
                   <strong>
                     {money(
                       confirmation.issue.currentRate
-                    )}/kg
+                    )}/{confirmation.issue.unit || 'kg'}
                   </strong>
                 </div>
 
@@ -993,13 +1149,13 @@ export default function RateTables({
                   <strong className="fw-success">
                     {money(
                       confirmation.issue.suggestedRate
-                    )}/kg
+                    )}/{confirmation.issue.unit || 'kg'}
                   </strong>
                 </div>
               </div>
 
               <p className="fw-muted">
-                Other weight brackets may require
+                Other quantity brackets may require
                 additional review after this correction.
               </p>
             </>
@@ -1045,7 +1201,7 @@ export default function RateTables({
                           {money(change.proposedRate)}
                         </strong>
 
-                        <small>/kg</small>
+                        <small>/{change.unit || 'kg'}</small>
                       </div>
                     </div>
                   )
@@ -1053,8 +1209,9 @@ export default function RateTables({
               </div>
 
               <p className="fw-muted">
-                Published pricing will remain unchanged
-                until the revised draft is published.
+                {isPublish
+                  ? 'Published pricing will remain unchanged until the revised draft is published.'
+                  : 'The fixes stay in the working draft until you save the custom rate for the Shipping Calculator.'}
               </p>
             </>
           )}
@@ -1112,7 +1269,7 @@ export default function RateTables({
               onClick={confirmAction}
             >
               {confirmation.kind === 'publish'
-                ? 'Confirm Publish'
+                ? (isPublish ? 'Confirm Publish' : 'Confirm Changes')
 
                 : confirmation.kind === 'discard'
                   ? 'Discard Draft'
@@ -1181,8 +1338,9 @@ export default function RateTables({
             <h1>{selected.name}</h1>
 
             <p>
-              Configure, validate and test
-              pricing before publishing.
+              {isPublish
+                ? 'Configure, validate and test pricing before publishing.'
+                : 'Configure and test your working draft, then save the custom rate for the assigned client.'}
             </p>
           </div>
 
@@ -1259,7 +1417,7 @@ export default function RateTables({
             <strong>
               {selected.pricing
                 ? `v${selected.version}`
-                : 'Not published'}
+                : isPublish ? 'Not published' : 'Draft only'}
             </strong>
           </Card>
 
@@ -1361,10 +1519,13 @@ export default function RateTables({
                     }
 
                     onClick={requestPublish}
+                    title={isPublish ? undefined : errors.length
+                      ? blockingErrorsMessage
+                      : 'Save this draft for use in shipping calculations for the assigned client.'}
                   >
                     <Upload size={16} />
 
-                    Publish Changes
+                    {isPublish ? 'Publish Changes' : selected.pricing ? 'Save Changes' : 'Save Custom Rate'}
                   </Button>
                 </>
               )}
@@ -1374,7 +1535,13 @@ export default function RateTables({
           <div className="fw-notice mt-4">
             <ShieldCheck size={17} />
 
-            {selected.draftPricing
+            {!isPublish
+              ? selected.draftPricing
+                ? selected.pricing
+                  ? 'The Shipping Calculator uses the saved custom rate until you select Save Changes and confirm.'
+                  : 'This is a working draft. Select Save Custom Rate and confirm to make it available to the assigned client.'
+                : 'Create a working draft to test changes while the Shipping Calculator continues to use the saved custom rate.'
+              : selected.draftPricing
               ? (
                   selected.pricing
                     ? 'You are editing an independent draft. Published rates remain unchanged.'
@@ -1452,8 +1619,12 @@ export default function RateTables({
 
         {selected.draftPricing &&
          mode === 'editor' && (
+          <>
+          <DraftClassification key={selected.id} table={selected} workspace={workspace} notify={notify}
+            onSave={updater => updateTable(selected.id, updater)}/>
           <Rates
-            key={`${selected.id}-editor`}
+            customRateDraft={!isPublish}
+            key={`${selected.id}-editor-${workingClassification.chargeBasis || 'legacy'}`}
 
             data={selected.draftPricing}
 
@@ -1476,7 +1647,9 @@ export default function RateTables({
             }
 
             notify={notify}
+            basis={selected.draftPricing.minimum?.basis || 'KG'}
           />
+          </>
         )}
 
         {/* TEST DRAFT CALCULATOR */}
@@ -1487,9 +1660,9 @@ export default function RateTables({
             <div className="fw-notice mb-4">
               <FlaskConical size={18} />
 
-              Sandbox calculations are for testing
-              purposes only. Published pricing
-              remains unchanged.
+              {isPublish
+                ? 'Sandbox calculations are for testing purposes only. Published pricing remains unchanged.'
+                : 'The sandbox uses the working draft. The Shipping Calculator uses saved custom rates.'}
             </div>
 
             <CalculatorPage
@@ -1498,6 +1671,8 @@ export default function RateTables({
               data={selected.draftPricing}
 
               notify={notify}
+              pricingOption={workingClassification.pricingOption}
+              freightMode={workingClassification.freightMode}
             />
           </>
         )}
@@ -1710,7 +1885,7 @@ export default function RateTables({
 
                                 <p className="diagnostic-description">
                                   The freight charge decreases
-                                  when the shipment weight
+                                  when the shipment quantity
                                   increases to the next bracket.
                                 </p>
 
@@ -1718,7 +1893,7 @@ export default function RateTables({
                                   <div className="diagnostic-value">
                                     <span>
                                       {issue.previousWeight}
-                                      {' kg charge'}
+                                      {` ${issue.unit || 'kg'} charge`}
                                     </span>
 
                                     <strong>
@@ -1731,7 +1906,7 @@ export default function RateTables({
                                   <div className="diagnostic-value">
                                     <span>
                                       {issue.nextWeight}
-                                      {' kg charge'}
+                                      {` ${issue.unit || 'kg'} charge`}
                                     </span>
 
                                     <strong>
@@ -1760,7 +1935,7 @@ export default function RateTables({
                                       <strong>
                                         {money(
                                           issue.currentRate
-                                        )}/kg
+                                        )}/{issue.unit || 'kg'}
                                       </strong>
                                     </div>
 
@@ -1774,7 +1949,7 @@ export default function RateTables({
                                       <strong className="fw-success">
                                         {money(
                                           issue.suggestedRate
-                                        )}/kg
+                                        )}/{issue.unit || 'kg'}
                                       </strong>
                                     </div>
                                   </div>
@@ -1782,7 +1957,10 @@ export default function RateTables({
                               </>
                             ) : (
                               <p className="diagnostic-description">
-                                {issue.message}
+                                {isPublish ? issue.message : issue.message.replace(
+                                  'before publishing changes.',
+                                  'before saving changes to the custom rate.'
+                                )}
                               </p>
                             )}
 
@@ -1902,8 +2080,7 @@ export default function RateTables({
               <div className="fw-notice fw-danger mt-4">
                 <XCircle size={18} />
 
-                Resolve all blocking errors
-                before publishing.
+                {blockingErrorsMessage}
               </div>
             )}
           </Card>
@@ -1921,11 +2098,13 @@ export default function RateTables({
               />
 
               <div>
-                <h2>Published Rate Configuration</h2>
+                <h2>{isPublish ? 'Published Rate Configuration' : 'Saved Custom Rate Configuration'}</h2>
 
                 <p>
                   {status === 'active'
-                    ? 'This pricing version is available for eligible clients.'
+                    ? (isPublish
+                        ? 'This pricing version is available for eligible clients.'
+                        : 'This pricing version is available to the assigned client in the Shipping Calculator.')
                     : 'This pricing version is currently unavailable for normal calculations.'}
                 </p>
               </div>
@@ -1965,7 +2144,7 @@ export default function RateTables({
               </div>
 
               <div className="fw-summary">
-                <span>Fixed Weight Brackets</span>
+                <span>Fixed Quantity Brackets</span>
 
                 <strong>
                   {selected.pricing?.fixed?.brackets?.length || 0}
@@ -2126,6 +2305,18 @@ export default function RateTables({
         {/* FILTERS */}
 
         <div className="px-5 pb-4">
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4 mb-3">
+            {classificationFields.map(([field, label, options]) => (
+              <Field key={field} label={label}>
+                <Select value={classificationFilters[field] || ''} onChange={event =>
+                  setClassificationFilters(previous => ({ ...previous, [field]: event.target.value }))
+                }>
+                  <option value="">All {label.toLowerCase()}s</option>
+                  {options.map(option => <option key={option}>{option}</option>)}
+                </Select>
+              </Field>
+            ))}
+          </div>
           <div className="fw-actions">
             <Select
               value={statusFilter}
@@ -2197,7 +2388,8 @@ export default function RateTables({
               disabled={
                 !query &&
                 statusFilter === 'all' &&
-                clientFilter === 'all'
+                clientFilter === 'all' &&
+                !Object.values(classificationFilters).some(Boolean)
               }
 
               onClick={clearFilters}
@@ -2215,7 +2407,7 @@ export default function RateTables({
           <table className="fw-table">
             <thead>
               <tr>
-                <th>Rate Code</th>
+                <th>Rate Code / Charge Code</th>
                 <th>Rate Table Name</th>
                 <th>Applicable Client</th>
                 <th>Version</th>
@@ -2233,9 +2425,8 @@ export default function RateTables({
                 return (
                   <tr key={table.id}>
                     <td>
-                      <strong>
-                        {table.code}
-                      </strong>
+                      <strong>{table.code}</strong>
+                      <div className="fw-muted mt-1">{table.chargeCode || 'Legacy · unclassified'}</div>
                     </td>
 
                     <td>
@@ -2252,7 +2443,7 @@ export default function RateTables({
                           {table.pricing &&
                            table.draftPricing && (
                             <div className="fw-muted mt-1">
-                              Unpublished changes
+                              {isPublish ? 'Unpublished changes' : 'Working draft available'}
                             </div>
                           )}
                         </div>
@@ -2399,7 +2590,25 @@ export default function RateTables({
             className="space-y-4"
             noValidate
           >
+            <Button type="button" variant="outline" onClick={() => {
+              const changed = Object.entries({ ...empty, effectiveDate: today() }).some(([key, value]) => draft[key] !== value)
+              if (changed && !window.confirm('Replace the current form values with fictional demo data?')) return
+              const client = activeClients.find(item => item.id === draft.clientId) || activeClients[0]
+              if (!isPublish && !client) { E('Create or activate a client before using the custom rate demo.'); return }
+              const settings = isPublish
+                ? { freightMode: 'AIR', serviceMode: 'Door to Door', chargeBasis: 'KG', pricingOption: pricingOptions[1] }
+                : { freightMode: 'SEA', serviceMode: 'Port to Port', chargeBasis: 'CBM', pricingOption: pricingOptions[0] }
+              F({
+                ...empty, ...settings, ...demoRateFields(workspace, settings.freightMode, settings.serviceMode, type),
+                clientId: isPublish ? '' : client.id, effectiveDate: today()
+              })
+              E('')
+            }}><WandSparkles size={16}/> Auto-Fill Demo</Button>
             {/* TABLE NAME */}
+
+            <ClassificationFields values={draft} onChange={changeField}
+              codeError={draft.identifier || error ? chargeCodeError(workspace, draft.chargeCode) : ''}/>
+            {draft.chargeBasis === 'CBM' && <p className="fw-notice" role="status">CBM bracket ranges use shared boundaries (0–1, 1–5, 5–10, 10–25 CBM). Each boundary belongs to the lower bracket; higher brackets apply immediately above it. Rates are fictional and use no added conversion policy.</p>}
 
             <Field
               label="Rate Table Name"
@@ -2566,9 +2775,9 @@ export default function RateTables({
             <div className="fw-notice">
               <FlaskConical size={17} />
 
-              New rate tables are created as drafts.
-              Review and publish them before using
-              them in the Shipping Calculator.
+              {isPublish
+                ? 'New rate tables are created as drafts. Review and publish them before using them in the Shipping Calculator.'
+                : 'Create a working draft first. Review it, then select Save Custom Rate and confirm to make it available to the assigned client.'}
             </div>
 
             {/* FORM ERRORS */}
@@ -2605,7 +2814,7 @@ export default function RateTables({
               >
                 <Plus size={16} />
 
-                Create Draft Rate Table
+                {isPublish ? 'Create Draft Rate Table' : 'Create Custom Rate Draft'}
               </Button>
             </div>
           </form>

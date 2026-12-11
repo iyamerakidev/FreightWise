@@ -9,7 +9,7 @@ import {
 
 import { Card } from './ui.jsx'
 
-import { money } from '../lib/pricing.js'
+import { money, strategies } from '../lib/pricing.js'
 
 import {
   recommendRates,
@@ -36,12 +36,11 @@ export default function SmartRecommendations({
 
   const best = recommendations[0]
 
-  const published = recommendations.find(
-    r => r.rateType === 'publish'
-  )
+  const comparable = recommendations.filter(rate => rate.likeForLike)
+  const published = comparable.find(rate => rate.rateType === 'publish')
 
   const savings = published
-    ? published.total - best.total
+    ? published.total - comparable[0].total
     : null
 
   return (
@@ -66,7 +65,7 @@ export default function SmartRecommendations({
 
         {shipment.destination}
 
-        · {shipment.weight} kg
+        · {shipment.quantity ?? shipment.weight} {shipment.chargeBasis === 'CBM' ? 'CBM' : 'kg'}
       </div>
 
       <div className="fw-stack mt-4">
@@ -81,9 +80,11 @@ export default function SmartRecommendations({
               <strong>{r.rateTableName}</strong>
 
               <p>
-                {r.rateCode} · {rateTypes[r.rateType]}
+                {r.chargeCode || r.rateCode} · {rateTypes[r.rateType]} · {r.chargeBasis}
               </p>
 
+              <p>{r.freightMode || 'Unclassified freight'} · {r.serviceMode || 'Unclassified service'} · {r.pricingOption || strategies[r.strategy]}</p>
+              <p>{r.likeForLike ? 'Like-for-like service' : r.freightMode && r.serviceMode ? 'Alternative freight service or charge basis' : 'Legacy service · compatibility unspecified'}</p>
               {index === 0 && (
                 <div className="fw-inline fw-success mt-2">
                   <CheckCircle2 size={15} />
@@ -108,7 +109,7 @@ export default function SmartRecommendations({
           </div>
 
           <div className="fw-summary">
-            <span>Compared with lowest published rate</span>
+            <span>Compared with the lowest like-for-like published rate</span>
 
             <strong>
               {published.total > 0

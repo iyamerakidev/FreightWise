@@ -118,6 +118,48 @@ export function defaults() {
   )
 }
 
+export function cargoVolume({ length, width, height, quantity, unit }) {
+  const dimensions = [length, width, height].map(Number)
+  const count = Number(quantity)
+  if (!['cm', 'm'].includes(unit) || !Number.isSafeInteger(count) || count < 1 ||
+      dimensions.some(value => !Number.isFinite(value) || value <= 0)) return null
+
+  const [l, w, h] = dimensions
+  const volume = l * w * h * count / (unit === 'cm' ? 1_000_000 : 1)
+  return Number.isFinite(volume) && volume > 0 ? volume : null
+}
+
+export function defaultsForBasis(basis = 'KG') {
+  const pricing = defaults()
+  if (basis !== 'CBM') return pricing
+  for (const config of Object.values(pricing)) {
+    config.basis = 'CBM'
+    config.brackets = [{ min: 0, max: 1 }, { min: 1, max: 5 }, { min: 5, max: 10 }, { min: 10, max: 25 }]
+  }
+  return pricing
+}
+
+export function pricingForBasis(source, basis = 'KG') {
+  const pricing = JSON.parse(JSON.stringify(source || defaults()))
+  for (const config of Object.values(pricing)) {
+    if ((config.basis || 'KG') === basis) continue
+    if (basis === 'CBM') {
+      config.basis = 'CBM'
+      config.brackets = [{ min: 0, max: 1 }, { min: 1, max: 5 }, { min: 5, max: 10 }, { min: 10, max: 25 }]
+    } else {
+      delete config.basis
+      config.brackets = bracketsDefault.map(b => ({ ...b }))
+    }
+    for (const collection of ['routes', 'zones']) {
+      config[collection] = config[collection].map(row => ({
+        ...row,
+        rates: config.brackets.map((_, index) => row.rates[Math.min(index, row.rates.length - 1)])
+      }))
+    }
+  }
+  return pricing
+}
+
 // ==========================================
 // RATE VALIDATION
 // ==========================================
@@ -151,9 +193,9 @@ export function rateError(v) {
 // WEIGHT BRACKET VALIDATION
 // ==========================================
 
-export function bracketError(brackets) {
+export function bracketError(brackets, basis = 'KG') {
   if (!Array.isArray(brackets) || !brackets.length) {
-    return 'At least one weight bracket is required.'
+    return 'At least one quantity bracket is required.'
   }
 
   if (brackets.length > 12) {
@@ -162,6 +204,13 @@ export function bracketError(brackets) {
 
   for (let i = 0; i < brackets.length; i++) {
     const { min, max } = brackets[i]
+
+    if (basis === 'CBM') {
+      if (!Number.isFinite(Number(min)) || !Number.isFinite(Number(max)) || Number(min) < 0 || Number(max) <= Number(min) || Number(max) > 100000) return 'CBM ranges must use valid decimal boundaries up to 100,000 CBM.'
+      const expectedMin = i === 0 ? 0 : Number(brackets[i - 1].max)
+      if (Number(min) !== expectedMin) return 'CBM brackets must start at 0 and share boundaries without gaps or overlaps.'
+      continue
+    }
 
     if (
       !Number.isInteger(min) ||
@@ -190,13 +239,24 @@ export function bracketError(brackets) {
 // CONFIGURATION VALIDATION
 // ==========================================
 
+export function inheritBracketRates(config, rates, brackets, strategy) {
+  return brackets.map((bracket, index) => {
+    if (index === 0) return rates[0]
+    const previous = config.brackets.findIndex(range => bracket.min >= range.min &&
+      (config.basis === 'CBM' ? bracket.min < range.max : bracket.min <= range.max))
+    if (previous < 0) return rates.at(-1)
+    if (previous === 0 && strategy === 'minimum') return rates[Math.min(1, rates.length - 1)]
+    return rates[previous]
+  })
+}
+
 export function validConfig(config) {
   return Boolean(
     config &&
     Array.isArray(config.routes) &&
     Array.isArray(config.zones) &&
     Array.isArray(config.brackets) &&
-    !bracketError(config.brackets)
+    !bracketError(config.brackets, config.basis || 'KG')
   )
 }
 
@@ -381,7 +441,9 @@ export function calculate(
     strategy = '',
     origin = '',
     destination = '',
-    weight = ''
+    weight = '',
+    cbm = '',
+    chargeBasis = data?.[strategy]?.basis || 'KG'
   } = {}
 ) {
   const errors = {}
@@ -394,6 +456,7 @@ export function calculate(
       !validConfig(config)) {
     errors.strategy = 'Select a valid pricing strategy.'
   }
+  if (validConfig(config) && (config.basis || 'KG') !== chargeBasis) errors.chargeBasis = 'Selected quantity basis does not match the configured rates.'
 
   // Validate origin and destination.
 
@@ -405,34 +468,32 @@ export function calculate(
     errors.destination = 'Select a destination.'
   }
 
-  // Validate actual weight.
-
-  const w = Number(weight)
+  const isCbm = chargeBasis === 'CBM'
+  const inputQuantity = isCbm ? cbm : weight
+  const unit = isCbm ? 'CBM' : 'kg'
+  const quantityLabel = isCbm ? 'CBM' : 'weight'
+  const w = Number(inputQuantity)
 
   if (
-    weight === null ||
-    weight === undefined ||
-    String(weight).trim() === ''
+    inputQuantity === null ||
+    inputQuantity === undefined ||
+    String(inputQuantity).trim() === ''
   ) {
-    errors.weight = 'Actual weight is required.'
+    errors[isCbm ? 'cbm' : 'weight'] = `${quantityLabel} is required.`
   } else if (
-    !Number.isInteger(w) ||
-    w < 1
+    !Number.isFinite(w) || w <= 0 || (!isCbm && !Number.isInteger(w))
   ) {
-    errors.weight =
-      'Enter a positive whole-number weight.'
+    errors[isCbm ? 'cbm' : 'weight'] = isCbm ? 'Enter a positive decimal CBM quantity.' : 'Enter a positive whole-number weight.'
   } else if (
     validConfig(config) &&
-    !config.brackets.some(
-      b => w >= b.min && w <= b.max
-    )
+    !config.brackets.some((b, i) => w <= Number(b.max) && (isCbm ? (i === 0 ? w >= Number(b.min) : w > Number(b.min)) : w >= b.min))
   ) {
-    errors.weight =
-      `Weight must be between 1 and ${
+    errors[isCbm ? 'cbm' : 'weight'] =
+      `Quantity must be between ${isCbm ? '0' : '1'} and ${
         config.brackets
           .at(-1)
           .max.toLocaleString()
-      } kg.`
+      } ${unit}.`
   }
 
   // Stop if shipment details are invalid.
@@ -467,14 +528,12 @@ export function calculate(
 
   // Find the applicable weight bracket.
 
-  const i = config.brackets.findIndex(
-    b => w >= b.min && w <= b.max
-  )
+  const i = config.brackets.findIndex((b, index) => w <= Number(b.max) && (isCbm ? (index === 0 ? w >= Number(b.min) : w > Number(b.min)) : w >= Number(b.min)))
 
   if (i === -1) {
     return {
       errors: {
-        weight: 'No applicable weight bracket found.'
+        [isCbm ? 'cbm' : 'weight']: `No applicable ${unit} bracket found.`
       }
     }
   }
@@ -502,11 +561,7 @@ export function calculate(
 
   // Use cents to reduce floating-point errors.
 
-  const totalCents =
-    Math.round(rate * 100) *
-    (fixed ? 1 : w)
-
-  const total = totalCents / 100
+  const total = fixed ? rate : Math.round(rate * w * 100) / 100
 
   return {
     errors: {},
@@ -514,6 +569,8 @@ export function calculate(
     origin,
     destination,
     weight: w,
+    quantity: w,
+    chargeBasis,
     bracket: b,
     index: i,
     rate,
@@ -525,12 +582,12 @@ export function calculate(
     rates: row.rates,
 
     formula: fixed
-      ? 'If min ≤ actual weight ≤ max, apply fixed bracket amount.'
-      : 'Actual Weight × Bracket Rate',
+      ? `If min ≤ ${isCbm ? 'cargo volume' : 'actual weight'} ≤ max, apply fixed bracket amount.`
+      : `${isCbm ? 'Cargo Volume' : 'Actual Weight'} × Bracket Rate`,
 
     sample: fixed
       ? `${b.min} ≤ ${w} ≤ ${b.max} → ${money(rate)}`
-      : `${w} kg × ${money(rate)}/kg = ${money(total)}`
+      : `${w} ${unit} × ${money(rate)}/${unit} = ${money(total)}`
   }
 }
 
@@ -547,7 +604,7 @@ export function narrative(r) {
   }
 
   return (
-    `Client shipped ${r.weight.toLocaleString()} kilos ` +
+    `${r.chargeBasis === 'CBM' ? `Shipment volume is ${r.quantity} CBM ` : `Client shipped ${r.weight.toLocaleString()} kilos `}` +
     `of cargo from ${r.origin} to ${r.destination} ` +
     `using ${strategies[r.strategy]}. ` +
     `Determine the applicable freight charge for the shipment ` +
@@ -584,7 +641,8 @@ export function newScenario(
     strategy: '',
     origin: '',
     destination: '',
-    weight: ''
+    weight: '',
+    cbm: ''
   }
 
   if (!validStrategies.length) {
@@ -611,7 +669,7 @@ export function newScenario(
       'strategy',
       'origin',
       'destination',
-      'weight'
+      'weight', 'cbm'
     ].some(
       key =>
         String(candidate[key]) !==
@@ -656,8 +714,10 @@ export function newScenario(
 
     if (!bracket) continue
 
-    const weight =
-      bracket.min +
+    const isCbm = config.basis === 'CBM'
+    const quantity = isCbm
+      ? bracket.min + (bracket.max - bracket.min) * (0.2 + random() * 0.7)
+      : bracket.min +
       Math.min(
         bracket.max - bracket.min,
         Math.max(
@@ -673,7 +733,8 @@ export function newScenario(
       strategy,
       origin,
       destination,
-      weight: String(weight)
+      weight: isCbm ? '' : String(quantity),
+      cbm: isCbm ? String(quantity) : ''
     }
 
     const result = calculate(data, candidate)
@@ -702,16 +763,17 @@ export function newScenario(
 
       for (const destination of destinations) {
         for (const bracket of config.brackets) {
-          const weights = [
+          const quantities = config.basis === 'CBM' ? [bracket.min + (bracket.max - bracket.min) / 2, bracket.max] : [
             ...new Set([bracket.min, bracket.max])
           ]
 
-          for (const weight of weights) {
+          for (const weight of quantities) {
             const candidate = {
               strategy,
               origin: origin.name,
               destination: destination.name,
-              weight: String(weight)
+              weight: config.basis === 'CBM' ? '' : String(weight),
+              cbm: config.basis === 'CBM' ? String(weight) : ''
             }
 
             const result = calculate(data, candidate)
@@ -748,7 +810,8 @@ export function initialScenario(data = defaults()) {
     strategy: 'minimum',
     origin: 'Manila',
     destination: 'Pampanga',
-    weight: '45'
+    weight: data.minimum?.basis === 'CBM' ? '' : '45',
+    cbm: data.minimum?.basis === 'CBM' ? '0.45' : ''
   }
 
   const result = calculate(data, preferred)
@@ -790,18 +853,13 @@ export function boundaryWarnings(
       i < config.brackets.length;
       i++
     ) {
-      const previousWeight =
-        strategy === 'minimum' && i === 1
-          ? 1
-          : config.brackets[i - 1].max
-
-      const previousTotal =
-        previousWeight *
-        Math.round(Number(r.rates[i - 1]) * 100)
-
-      const nextTotal =
-        config.brackets[i].min *
-        Math.round(Number(r.rates[i]) * 100)
+      const previousWeight = config.basis === 'CBM'
+        ? config.brackets[i - 1].max
+        : strategy === 'minimum' && i === 1 ? 1 : config.brackets[i - 1].max
+      const previousTotal = config.basis === 'CBM' && strategy === 'minimum' && i === 1
+        ? Math.round(Number(r.rates[0]) * 100)
+        : previousWeight * Math.round(Number(r.rates[i - 1]) * 100)
+      const nextTotal = config.brackets[i].min * Math.round(Number(r.rates[i]) * 100)
 
       if (nextTotal < previousTotal) {
         n++

@@ -1,5 +1,5 @@
 
-import React, { useEffect, useState } from 'react'
+import React, { lazy, Suspense, useEffect, useState } from 'react'
 
 import {
   Calculator,
@@ -36,11 +36,13 @@ import {
 } from './components/ui.jsx'
 
 import Clients from './components/Clients.jsx'
-import RateTables from './components/RateTables.jsx'
 import ClientCalculator from './components/ClientCalculator.jsx'
 import BatchCalculator from './components/BatchCalculator.jsx'
 import NegotiationSimulator from './components/NegotiationSimulator.jsx'
-import RateDiagnostics from './components/RateDiagnostics.jsx'
+import FreightWiseCopilot from './components/FreightWiseCopilot.jsx'
+
+const RateTables = lazy(() => import('./components/RateTables.jsx'))
+const RateDiagnostics = lazy(() => import('./components/RateDiagnostics.jsx'))
 
 // ==========================================
 // THEME
@@ -157,7 +159,11 @@ function Dashboard({
         table => Boolean(table.draftPricing)
       ).length,
       Layers
-    ]
+    ],
+    ...['AIR', 'LAND', 'SEA'].map(mode => [`${mode} Rates`, activeTables.filter(t => t.freightMode === mode).length, Globe]),
+    ['KG Rate Schedules', activeTables.filter(t => (t.chargeBasis || 'KG') === 'KG').length, PackageCheck],
+    ['CBM Rate Schedules', activeTables.filter(t => t.chargeBasis === 'CBM').length, PackageCheck],
+    ['Classified Charge Codes', new Set(activeTables.map(t=>t.chargeCode).filter(Boolean)).size, ShieldCheck]
   ]
 
   return (
@@ -357,6 +363,8 @@ export default function App() {
 
   const [page, P] =
     useState('dashboard')
+  const [copilotSuggestion, setCopilotSuggestion] = useState(null)
+  const [diagnosticFindings, setDiagnosticFindings] = useState(null)
 
   const [client, CL] =
     useState('')
@@ -608,6 +616,8 @@ export default function App() {
             key={`publish-${reviewTableId}`}
             type="publish"
             initialTableId={reviewTableId}
+            copilotSuggestion={copilotSuggestion}
+            consumeSuggestion={setCopilotSuggestion}
             {...common}
           />
         )
@@ -618,6 +628,8 @@ export default function App() {
             key={`custom-${reviewTableId}`}
             type="custom"
             initialTableId={reviewTableId}
+            copilotSuggestion={copilotSuggestion}
+            consumeSuggestion={setCopilotSuggestion}
             {...common}
           />
         )
@@ -627,6 +639,8 @@ export default function App() {
           <ClientCalculator
             key={client}
             initialClient={client}
+            copilotSuggestion={copilotSuggestion}
+            consumeSuggestion={setCopilotSuggestion}
             {...common}
           />
         )
@@ -650,6 +664,7 @@ export default function App() {
           <RateDiagnostics
             {...common}
             onReviewRate={reviewRate}
+            onVisibleFindings={setDiagnosticFindings}
           />
         )
 
@@ -884,7 +899,9 @@ export default function App() {
             </div>
           )}
 
-          {renderPage()}
+          <Suspense fallback={<Card className="fw-panel" role="status">Loading workspace…</Card>}>
+            {renderPage()}
+          </Suspense>
 
           <footer>
             FreightWise v2.0 · Smarter Freight Pricing ·
@@ -892,6 +909,14 @@ export default function App() {
           </footer>
         </div>
       </main>
+
+      <FreightWiseCopilot workspace={workspace}
+        diagnosticFindings={page === 'diagnostics' ? diagnosticFindings : null}
+        onApply={(type, data) => {
+          setCopilotSuggestion({ type, data })
+          navigate(type === 'shipping' ? 'calculator' : data.rateType)
+        }}
+      />
 
       {/* TOAST */}
 

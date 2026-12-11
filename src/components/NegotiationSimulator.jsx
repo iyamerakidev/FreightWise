@@ -1,12 +1,13 @@
 
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 
 import {
   Handshake,
   FlaskConical,
   ArrowRight,
   ShieldCheck,
-  Save
+  Save,
+  WandSparkles
 } from 'lucide-react'
 
 import {
@@ -28,7 +29,8 @@ import {
 import {
   adjustPricing,
   createRateTable,
-  tableStatus
+  calculateClient, demoShipment, eligibleTables,
+  freightModes, serviceModes, rateBasis, rateStrategy, uid
 } from '../lib/workspace.js'
 
 export default function NegotiationSimulator({
@@ -42,22 +44,21 @@ export default function NegotiationSimulator({
   const [volume, V] = useState('100')
   const [name, N] = useState('')
   const [preview, P] = useState(null)
+  const [classification, setClassification] = useState({ freightMode: '', serviceMode: '' })
+  const saving = useRef(false)
 
   const [shipment, SH] = useState({
     strategy: 'minimum',
     origin: '',
     destination: '',
-    weight: ''
+    weight: '', cbm: ''
   })
 
-  const source = workspace.rateTables.find(
-    t =>
-      t.id === sourceId &&
-      t.type === 'publish' &&
-      tableStatus(t) === 'active'
-  )
-
-  const config = source?.pricing[shipment.strategy]
+  const sources = eligibleTables(workspace, clientId, 'publish')
+  const source = sources.find(rate => rate.id === sourceId)
+  const strategy = rateStrategy(source, shipment.strategy)
+  const basis = rateBasis(source, strategy)
+  const config = source?.pricing[strategy]
 
   const origins = config
     ? availableOrigins(config)
@@ -85,15 +86,15 @@ export default function NegotiationSimulator({
   }
 
   const simulate = () => {
+    P(null)
+    setClassification({ freightMode: '', serviceMode: '' })
+    saving.current = false
     try {
       if (!clientId || !source) {
         throw new Error('Select a client and published rate table.')
       }
 
-      const original = calculate(
-        source.pricing,
-        shipment
-      )
+      const original = calculateClient(workspace, { ...shipment, clientId, rateType: 'publish', rateTableId: sourceId })
 
       if (Object.keys(original.errors).length) {
         throw new Error(
@@ -102,7 +103,7 @@ export default function NegotiationSimulator({
       }
 
       if (
-        !Number.isInteger(Number(volume)) ||
+        !Number.isFinite(Number(volume)) ||
         Number(volume) < 1
       ) {
         throw new Error('Enter a valid estimated shipment volume.')
@@ -113,10 +114,7 @@ export default function NegotiationSimulator({
         -Number(discount)
       )
 
-      const adjusted = calculate(
-        pricing,
-        shipment
-      )
+      const adjusted = calculate(pricing, { ...shipment, strategy, chargeBasis: basis })
 
       if (Object.keys(adjusted.errors).length) {
         throw new Error('Simulated pricing is invalid.')
@@ -138,11 +136,13 @@ export default function NegotiationSimulator({
 
   const saveDraft = () => {
     try {
-      if (!preview) return
+      if (!preview || !source || saving.current) return
+      saving.current = true
 
       const client = workspace.clients.find(
         c => c.id === clientId
       )
+      const identifier = `NEGOTIATED_${uid().split('-')[0]}`
 
       const table = createRateTable(
         workspace,
@@ -153,7 +153,12 @@ export default function NegotiationSimulator({
 
           type: 'custom',
           clientId,
-          pricing: preview.pricing
+          pricing: preview.pricing,
+          freightMode: source.freightMode || classification.freightMode,
+          serviceMode: source.serviceMode || classification.serviceMode,
+          chargeBasis: preview.original.chargeBasis,
+          pricingOption: strategies[preview.original.strategy],
+          identifier
         }
       )
 
@@ -170,6 +175,7 @@ export default function NegotiationSimulator({
       N('')
 
     } catch (err) {
+      saving.current = false
       notify(err.message, true)
     }
   }
@@ -199,11 +205,23 @@ export default function NegotiationSimulator({
           </div>
 
           <div className="space-y-4 mt-4">
+            <Button type="button" variant="outline" onClick={()=>{
+              if ((clientId || sourceId || shipment.origin || shipment.destination || shipment.weight || shipment.cbm ||
+                  shipment.strategy !== 'minimum' || name || discount !== 10 || volume !== '100' ||
+                  Object.values(classification).some(Boolean)) &&
+                  !window.confirm('Replace negotiation inputs with fictional demo data?')) return
+              const demo = demoShipment(workspace, shipment.strategy, 'publish', clientId)
+              if (!demo) { notify('No eligible published rate has a valid demo shipment.', true); return }
+              const { clientId: demoClient, rateTableId, ...details } = demo
+              C(demoClient); S(rateTableId); D(10); V('100'); N(''); SH(details); P(null)
+              setClassification({ freightMode: '', serviceMode: '' })
+            }}><WandSparkles size={15}/> Auto-Fill Demo</Button>
             <Field label="Client" required>
               <Select
                 value={clientId}
                 onChange={e => {
                   C(e.target.value)
+                  S('')
                   P(null)
                 }}
               >
@@ -236,13 +254,9 @@ export default function NegotiationSimulator({
               >
                 <option value="">Select published rate</option>
 
-                {workspace.rateTables.filter(
-                  t =>
-                    t.type === 'publish' &&
-                    tableStatus(t) === 'active'
-                ).map(t => (
+                {sources.map(t => (
                   <option key={t.id} value={t.id}>
-                    {t.name}
+                    {t.chargeCode || t.code} · {t.name}
                   </option>
                 ))}
               </Select>
@@ -250,7 +264,8 @@ export default function NegotiationSimulator({
 
             <Field label="Pricing Strategy">
               <Select
-                value={shipment.strategy}
+                value={strategy}
+                disabled={Boolean(source?.pricingOption)}
                 onChange={e =>
                   change('strategy', e.target.value)
                 }
@@ -295,14 +310,14 @@ export default function NegotiationSimulator({
               </Select>
             </Field>
 
-            <Field label="Actual Weight (kg)" required>
+            <Field label={basis === 'CBM' ? 'Cargo Volume (CBM)' : 'Actual Weight (kg)'} required>
               <Input
                 type="number"
-                min="1"
-                step="1"
-                value={shipment.weight}
+                min={basis === 'CBM' ? '0.01' : '1'}
+                step={basis === 'CBM' ? 'any' : '1'}
+                value={basis === 'CBM' ? shipment.cbm : shipment.weight}
                 onChange={e =>
-                  change('weight', e.target.value)
+                  change(basis === 'CBM' ? 'cbm' : 'weight', e.target.value)
                 }
               />
             </Field>
@@ -402,6 +417,19 @@ export default function NegotiationSimulator({
               </div>
 
               <div className="mt-4">
+                {[
+                  ['freightMode', 'Freight Mode', freightModes],
+                  ['serviceMode', 'Service Mode', serviceModes]
+                ].filter(([key]) => !source?.[key]).map(([key, label, options]) => (
+                  <Field key={key} label={label} required>
+                    <Select value={classification[key]} onChange={event =>
+                      setClassification(previous => ({ ...previous, [key]: event.target.value }))
+                    }>
+                      <option value="">Select {label.toLowerCase()}</option>
+                      {options.map(option => <option key={option}>{option}</option>)}
+                    </Select>
+                  </Field>
+                ))}
                 <Field label="New Custom Rate Table Name">
                   <Input
                     value={name}
@@ -412,6 +440,7 @@ export default function NegotiationSimulator({
 
                 <Button
                   className="w-full mt-4"
+                  disabled={!(source?.freightMode || classification.freightMode) || !(source?.serviceMode || classification.serviceMode)}
                   onClick={saveDraft}
                 >
                   <Save size={17} />

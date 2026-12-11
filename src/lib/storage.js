@@ -31,7 +31,7 @@ function validateData(data) {
 
     if (
       !Array.isArray(config.brackets) ||
-      bracketError(config.brackets)
+      bracketError(config.brackets, config.basis || 'KG')
     ) {
       return false
     }

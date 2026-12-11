@@ -1,9 +1,11 @@
 import {
   defaults,
+  defaultsForBasis,
   calculate,
   strategies,
   bracketError,
-  rateError
+  rateError,
+  newScenario
 } from './pricing.js'
 
 // ==========================================
@@ -30,6 +32,85 @@ export const today = () => {
 export const rateTypes = {
   publish: 'Publish Rates',
   custom: 'Custom Rates'
+}
+
+export const freightModes = ['AIR', 'LAND', 'SEA']
+export const serviceCodes = Object.freeze({
+  'Door to Door': 'D2D',
+  'Port to Port': 'P2P',
+  'Door to Port': 'D2P',
+  'Port to Door': 'P2D'
+})
+export const serviceModes = Object.keys(serviceCodes)
+export const chargeBases = ['KG', 'CBM']
+export const pricingOptions = ['Fixed Bracket Pricing', 'Minimum Fixed Bracket Pricing']
+
+export function normalizeChargeCode(value) {
+  return String(value || '').toUpperCase().trim().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+}
+
+export function buildChargeCode({ freightMode, serviceMode, identifier }) {
+  const service = Object.hasOwn(serviceCodes, serviceMode) ? serviceCodes[serviceMode] : ''
+  const suffix = normalizeChargeCode(identifier)
+  return [freightMode, service, suffix].filter(Boolean).join('_')
+}
+
+export function chargeCodeError(workspace, code, exceptId = '') {
+  if (!/^[A-Z0-9]+_[A-Z0-9]+_[A-Z0-9]+(?:_[A-Z0-9]+)*$/.test(code)) return 'Use FREIGHT_SERVICE_IDENTIFIER with uppercase letters, numbers, and underscores.'
+  if (workspace.rateTables.some(t => t.id !== exceptId && [t.chargeCode, t.draftClassification?.chargeCode].some(value => normalizeChargeCode(value) === code))) return 'This charge code is already in use.'
+  return ''
+}
+
+export function classificationError(workspace, classification, exceptId = '') {
+  const { freightMode, serviceMode, chargeBasis, pricingOption, chargeCode } = classification
+  if (!freightModes.includes(freightMode) || !serviceModes.includes(serviceMode) || !chargeBases.includes(chargeBasis) || !pricingOptions.includes(pricingOption)) {
+    return 'Select valid freight, service, charge basis, and pricing classifications.'
+  }
+
+  const error = chargeCodeError(workspace, chargeCode, exceptId)
+  if (error) return error
+  const [mode, service] = chargeCode.split('_')
+  return mode === freightMode && service === serviceCodes[serviceMode]
+    ? ''
+    : 'The charge code does not match the freight and service classifications.'
+}
+
+export function rateStrategy(table, legacyStrategy = '') {
+  return Object.keys(strategies).find(key => strategies[key] === table?.pricingOption) || legacyStrategy
+}
+
+export function rateBasis(table, strategy) {
+  return table?.chargeBasis || table?.pricing?.[strategy]?.basis || 'KG'
+}
+
+export function demoShipment(workspace, legacyStrategy = 'minimum', type = 'all', preferredClientId = '') {
+  const clients = [...workspace.clients].sort((a, b) =>
+    Number(b.id === preferredClientId) - Number(a.id === preferredClientId)
+  )
+  for (const client of clients) {
+    for (const table of eligibleTables(workspace, client.id, type)) {
+      const strategy = rateStrategy(table, legacyStrategy)
+      const scenario = newScenario(table.pricing, null, strategy)
+      if (!scenario.origin || !scenario.destination) continue
+      const shipment = { ...scenario, clientId: client.id, rateType: table.type, rateTableId: table.id }
+      if (!Object.keys(calculateClient(workspace, shipment).errors).length) return shipment
+    }
+  }
+  return null
+}
+
+export function demoRateFields(workspace, freightMode, serviceMode, type) {
+  let index = 1
+  while (true) {
+    const name = `Demo ${freightMode} ${serviceMode} ${type === 'custom' ? 'Custom ' : ''}Rate ${index}`
+    const identifier = `DEMO_${index}`
+    const chargeCode = buildChargeCode({ freightMode, serviceMode, identifier })
+    if (!chargeCodeError(workspace, chargeCode) &&
+        !workspace.rateTables.some(rate => rate.name.toLowerCase() === name.toLowerCase())) {
+      return { name, identifier, chargeCode }
+    }
+    index++
+  }
 }
 
 export function nextCode(items, prefix) {
@@ -94,6 +175,12 @@ export function createRateTable(workspace, input) {
     throw new Error('Invalid rate type.')
   }
 
+  const chargeCode = normalizeChargeCode(input.chargeCode || buildChargeCode(input))
+  const codeError = chargeCodeError(workspace, chargeCode)
+  if (codeError) throw new Error(codeError)
+  const invalidClassification = classificationError(workspace, { ...input, chargeCode })
+  if (invalidClassification) throw new Error(invalidClassification)
+
   if (
     type === 'custom' &&
     !workspace.clients.some(
@@ -137,6 +224,11 @@ export function createRateTable(workspace, input) {
     ),
 
     name,
+    freightMode: input.freightMode,
+    serviceMode: input.serviceMode,
+    chargeBasis: input.chargeBasis,
+    pricingOption: input.pricingOption,
+    chargeCode,
     type,
     clientId,
     status: 'draft',
@@ -149,9 +241,7 @@ export function createRateTable(workspace, input) {
     // Published pricing is independent from draft pricing.
     pricing: null,
 
-    draftPricing: clone(
-      input.pricing || defaults()
-    ),
+    draftPricing: clone(input.pricing || defaultsForBasis(input.chargeBasis)),
 
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
@@ -210,6 +300,10 @@ export function eligibleTables(
       return false
     }
 
+    const strategy = rateStrategy(table)
+    if (table.pricingOption && !strategy) return false
+    if (table.chargeBasis && (table.pricing?.[strategy || 'minimum']?.basis || 'KG') !== table.chargeBasis) return false
+
     return (
       table.type === 'publish' ||
       (
@@ -261,10 +355,12 @@ export function calculateClient(
     }
   }
 
-  const result = calculate(
-    table.pricing,
-    form
-  )
+  const strategy = rateStrategy(table, form.strategy)
+  const result = calculate(table.pricing, {
+    ...form,
+    strategy,
+    chargeBasis: rateBasis(table, strategy)
+  })
 
   if (Object.keys(result.errors).length) {
     return result
@@ -284,6 +380,10 @@ export function calculateClient(
     rateTableId: table.id,
     rateTableName: table.name,
     rateCode: table.code,
+    chargeCode: table.chargeCode || table.code,
+    pricingOption: table.pricingOption || null,
+    freightMode: table.freightMode || null,
+    serviceMode: table.serviceMode || null,
     rateVersion: table.version
   }
 }
@@ -300,8 +400,11 @@ export function recommendRates(
     workspace,
     shipment.clientId
   )
+  const bothQuantities = Number.isSafeInteger(Number(shipment.weight)) && Number(shipment.weight) > 0 &&
+    Number.isFinite(Number(shipment.cbm)) && Number(shipment.cbm) > 0
 
   return tables
+    .filter(table => bothQuantities || rateBasis(table, rateStrategy(table, shipment.strategy)) === (shipment.chargeBasis || 'KG'))
     .map(table => {
       const result = calculateClient(
         workspace,
@@ -316,7 +419,12 @@ export function recommendRates(
         return null
       }
 
-      return result
+      return {
+        ...result,
+        likeForLike: Boolean(result.freightMode && result.serviceMode) && result.chargeBasis === (shipment.chargeBasis || 'KG') &&
+          (shipment.freightMode || null) === result.freightMode &&
+          (shipment.serviceMode || null) === result.serviceMode
+      }
     })
     .filter(Boolean)
     .sort((a, b) => a.total - b.total)
@@ -449,7 +557,7 @@ export function diagnosePricing(pricing) {
 
     if (
       !Array.isArray(config.brackets) ||
-      bracketError(config.brackets)
+      bracketError(config.brackets, config.basis || 'KG')
     ) {
       issues.push({
         level: 'error',
@@ -515,7 +623,7 @@ export function diagnosePricing(pricing) {
           validRows++
         }
 
-        // Detect price drops between weight brackets.
+        // Detect price drops at quantity bracket boundaries.
 
         for (
           let i = 0;
@@ -525,10 +633,9 @@ export function diagnosePricing(pricing) {
           const current = config.brackets[i]
           const next = config.brackets[i + 1]
 
-          const before =
-            strategy === 'minimum' && i === 0
-              ? Number(row.rates[i])
-              : current.max * Number(row.rates[i])
+          const before = strategy === 'minimum' && i === 0
+            ? Number(row.rates[i])
+            : current.max * Number(row.rates[i])
 
           const after =
             next.min * Number(row.rates[i + 1])
@@ -539,7 +646,7 @@ export function diagnosePricing(pricing) {
 
               message:
                 `${label}: ${route} has a price drop ` +
-                `between ${current.max} kg and ${next.min} kg.`
+                `at the ${config.basis === 'CBM' ? 'CBM' : 'kg'} boundary ${current.max}.`
             })
           }
         }
@@ -566,6 +673,19 @@ export function publishDraft(table, workspace) {
     throw new Error('No draft is available.')
   }
 
+  const { draftClassification, ...record } = table
+  const classifications = { ...record, ...draftClassification }
+  const publishedRecord = workspace.rateTables.find(rate => rate.id === table.id)
+  const publishedCode = publishedRecord?.pricing ? publishedRecord.chargeCode : table.pricing && table.chargeCode
+  if (publishedCode && classifications.chargeCode !== publishedCode) {
+    throw new Error('The published charge code cannot be changed.')
+  }
+  const invalidClassification = classificationError(workspace, classifications, table.id)
+  if (invalidClassification) throw new Error(invalidClassification)
+  if (Object.values(table.draftPricing).some(config => (config.basis || 'KG') !== classifications.chargeBasis)) {
+    throw new Error('The charge basis does not match the configured pricing schedule.')
+  }
+
   if (
     table.type === 'custom' &&
     !workspace.clients.some(
@@ -587,8 +707,10 @@ export function publishDraft(table, workspace) {
     )
   }
 
+  const { freightMode, serviceMode, chargeBasis, pricingOption, chargeCode } = classifications
   return {
-    ...table,
+    ...record,
+    freightMode, serviceMode, chargeBasis, pricingOption, chargeCode,
     status: 'active',
     pricing: clone(table.draftPricing),
     draftPricing: null,
@@ -650,7 +772,7 @@ export function initialWorkspace(oldPricing) {
   })
 
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
 
     clients,
 

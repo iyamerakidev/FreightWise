@@ -1,7 +1,7 @@
 
 import {
   clone,
-  diagnosePricing
+  diagnosePricing, serviceCodes, chargeCodeError
 } from './workspace.js'
 
 import {
@@ -101,10 +101,29 @@ function isValidRow(row, brackets) {
 // STRUCTURED DIAGNOSTICS
 // ==========================================
 
+export function filterDiagnosticIssues({ table, issues }, query, severity, acknowledgments, version = 'latest') {
+  return issues.filter(issue => {
+    const reviewed = Boolean(acknowledgments[issue.id])
+    const searchable = [
+      table.name, table.code, table.chargeCode, version === 'latest' && table.draftClassification?.chargeCode,
+      issue.message, issue.strategyLabel, issue.origin, issue.destination
+    ].filter(Boolean).join(' ').toLowerCase()
+
+    const matchesSeverity = severity === 'all' ||
+      (severity === 'warning' && issue.level === 'warning' && !reviewed) ||
+      (severity === 'error' && issue.level === 'error') ||
+      (severity === 'acknowledged' && issue.level === 'warning' && reviewed)
+
+    return matchesSeverity && searchable.includes(query.trim().toLowerCase())
+  })
+}
+
 export function inspectRateTable(
   table,
-  version = 'latest'
+  version = 'latest',
+  allTables = []
 ) {
+  if (version !== 'live' && table.draftClassification) table = { ...table, ...table.draftClassification }
   const pricing =
     version === 'live'
       ? table.pricing
@@ -115,6 +134,33 @@ export function inspectRateTable(
   }
 
   const issues = []
+
+  const codeError = table.chargeCode && chargeCodeError({ rateTables: allTables }, table.chargeCode, table.id)
+  if (codeError) {
+    issues.push({ id: JSON.stringify([table.id, 'invalid-charge-code', table.chargeCode]), level: 'error', message: codeError, tableId: table.id, category: 'Charge Code Issues', fixable: false })
+  }
+  if (table.chargeBasis && !['KG', 'CBM'].includes(table.chargeBasis)) {
+    issues.push({ id: JSON.stringify([table.id, 'invalid-charge-basis']), level: 'error', message: `${table.name}: invalid charge basis ${table.chargeBasis}.`, tableId: table.id, category: 'Charge Code Issues', fixable: false })
+  }
+  if (table.chargeCode && table.freightMode && table.serviceMode) {
+    const serviceCode = serviceCodes[table.serviceMode]
+    const parts = table.chargeCode.split('_')
+    if (parts[0] !== table.freightMode || parts[1] !== serviceCode) issues.push({ id: JSON.stringify([table.id, 'charge-code-mismatch']), level: 'error', message: `${table.name}: charge code classification does not match configured freight or service mode.`, tableId: table.id, category: 'Charge Code Issues', fixable: false })
+  }
+  if (table.chargeBasis && Object.values(pricing).some(config => (config.basis || 'KG') !== table.chargeBasis)) {
+    issues.push({ id: JSON.stringify([table.id, 'basis-mismatch']), level: 'error', message: `${table.name}: charge basis does not match the saved quantity brackets.`, tableId: table.id, category: 'Charge Code Issues', fixable: false })
+  }
+
+  if (!table.chargeCode || !table.freightMode || !table.serviceMode || !table.chargeBasis || !table.pricingOption) {
+    issues.push({
+      id: JSON.stringify([table.id, 'legacy-classification']),
+      level: 'warning',
+      message: `${table.name}: missing freight classifications or charge code. This legacy rate remains accessible; classify it in a working draft before publishing changes.`,
+      tableId: table.id,
+      category: 'Missing Configuration',
+      fixable: false
+    })
+  }
 
   // Preserve the original blocking errors.
 
@@ -154,7 +200,7 @@ export function inspectRateTable(
     if (
       !config ||
       !Array.isArray(config.brackets) ||
-      bracketError(config.brackets)
+      bracketError(config.brackets, config.basis || 'KG')
     ) {
       continue
     }
@@ -220,7 +266,7 @@ export function inspectRateTable(
             tableName: table.name,
 
             level: 'warning',
-            category: 'Weight Boundary Price Drops',
+            category: config.basis === 'CBM' ? 'CBM Boundary Price Drops' : 'KG Boundary Price Drops',
 
             strategy,
             strategyLabel: strategies[strategy],
@@ -250,6 +296,7 @@ export function inspectRateTable(
               boundary.before - boundary.after
             ),
 
+            unit: config.basis === 'CBM' ? 'CBM' : 'kg',
             currentRate,
             suggestedRate,
 
@@ -258,8 +305,8 @@ export function inspectRateTable(
             message:
               `${row.origin} → ${row.destination}: ` +
               `freight charge decreases between ` +
-              `${boundary.previousWeight} kg and ` +
-              `${boundary.nextWeight} kg.`
+              `${boundary.previousWeight} ${config.basis === 'CBM' ? 'CBM' : 'kg'} and ` +
+              `${boundary.nextWeight} ${config.basis === 'CBM' ? 'CBM' : 'kg'}.`
           })
         }
       })
@@ -400,12 +447,13 @@ export function previewAllFixes(
     changes.push({
       strategy: issue.strategyLabel,
       mode: issue.mode,
+      unit: issue.unit,
 
       route:
         `${issue.origin} → ${issue.destination}`,
 
       boundary:
-        `${issue.previousWeight} → ${issue.nextWeight} kg`,
+        `${issue.previousWeight} → ${issue.nextWeight} ${issue.unit || 'kg'}`,
 
       previousRate:
         issue.currentRate,
